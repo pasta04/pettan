@@ -25,6 +25,35 @@ crates/pettan-app/
       └─ tools/             # move.rs, crop.rs, straighten.rs(§8)
 ```
 
+### 1.1 描画と計算を分ける
+
+将来 macOS 版などを作る場合、このクレートは書き直しになるが、UI の設計と計算は流用したい。そのために次を守る。
+
+- `ui/` のうち、**配置の計算(各部品の矩形)、当たり判定、入力に対する状態の更新、ツールの座標計算**は、
+  `windows` クレートの型に依存しない純粋な Rust の関数・型として書く(`pettan_core::geom` の型を使う)。
+  これらは Linux でも単体テストできる。
+- Direct2D / DirectWrite / Win32 を呼ぶのは、(1) 計算済みの矩形や文字列を受け取って描く関数、
+  (2) Win32 のメッセージを OS 非依存の入力イベント型に変換する箇所、(3) `win/` 以下、に限る。
+- 描画は、次のような小さなトレイトを通して行う(`ID2D1RenderTarget` に対する実装を `win/` に置く)。
+  `ui/` の各部品はこのトレイトだけを使って描く。
+
+```rust
+pub trait Painter {
+    fn fill_rect(&mut self, r: Rect, color: Color);
+    fn stroke_rect(&mut self, r: Rect, color: Color, width: f64);
+    fn fill_rounded_rect(&mut self, r: Rect, radius: f64, color: Color);
+    fn line(&mut self, a: Point, b: Point, color: Color, width: f64);
+    fn polygon(&mut self, points: &[Point], fill: Option<Color>, stroke: Option<(Color, f64)>);
+    fn text(&mut self, s: &str, r: Rect, style: TextStyle, color: Color);
+    fn measure_text(&mut self, s: &str, style: TextStyle) -> Size;
+    fn push_clip(&mut self, r: Rect);
+    fn pop_clip(&mut self);
+    fn draw_canvas_bitmap(&mut self, dest: Rect, opacity: f64, nearest: bool);   // 最新のレンダリング結果
+}
+```
+
+  メソッドは必要に応じて足してよいが、Direct2D の型を引数や戻り値に出さない。
+
 ## 2. 起動手順
 
 `#![windows_subsystem = "windows"]`。次の順序を守る。**最初のフレームより前に、ここに書いていない処理を入れない。**
