@@ -1,0 +1,30 @@
+[package]
+name = "pettan-app"
+description = "pettan image editor (Windows GUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "pettan"
+path = "src/main.rs"
+
+[dependencies]
+pettan-core.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-manifest.workspace = true
+
+[lints]
+workspace = true

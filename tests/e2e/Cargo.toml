@@ -1,0 +1,10 @@
+[package]
+name = "pettan-e2e"
+description = "End-to-end tests that drive pettan.exe on Windows (spec 08 §3.1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true

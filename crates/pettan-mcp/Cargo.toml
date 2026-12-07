@@ -1,0 +1,13 @@
+[package]
+name = "pettan-mcp"
+description = "stdio bridge between an MCP client and pettan.exe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Foundation"] }
+
+[lints]
+workspace = true
