@@ -91,13 +91,14 @@ pettan.exe [オプション] [ファイル...]
 --window-size=<W>x<H>    ウィンドウのクライアント領域の大きさ(物理 px)を指定する(テスト用)
 ```
 
-ファイルは相対パスなら現在のフォルダから絶対パスにする。環境変数 `PETTAN_PIPE` があればパイプ名とミューテックス名に使う。
+ファイルは相対パスなら現在のフォルダから絶対パスにする。パイプ名とミューテックス名は 04 §1.1 の `{name}` から作る(`PETTAN_PIPE` で変えられる)。
 
 ### 2.2 二次インスタンス
 
+0. (パイプの最初のインスタンスを作れなかった場合もここに来る。04 §1.1)
 1. パイプに接続する。`ERROR_FILE_NOT_FOUND` なら 50 ms 間隔で最大 5 秒再試行する(一次インスタンスがまだパイプを作っていない場合)。
 2. サーバーの所有者を確認する(04 §1.1)。
-3. `{"pettan":1,"role":"open","paths":[...],"activate":true}` を送り、応答を待って終了する(終了コード 0)。
+3. `AllowSetForegroundWindow(サーバーの PID)` を呼んでから、`{"pettan":1,"role":"open","paths":[...],"activate":true}` を送り、応答を待って終了する(終了コード 0)。
 4. 接続できなければメッセージボックスでエラーを出し、終了コード 1。
 
 ウィンドウも D2D も初期化しない。
@@ -152,7 +153,19 @@ after_change():
 
 - 実行中のジョブの数を数え、1 つ以上あればステータスバーに進行表示を出す(§7.7)。
 - タブを閉じるとき、そのドキュメントのジョブの `cancel` を立てる。
-- `origin = Ui` のエラーはトースト(§7.8)で見せる。`Mcp` / `Control` のエラーは応答で返すだけで、画面には出さない。
+- `origin = Ui`・`Open`・`Script` のエラーはトースト(§7.8)で見せる。`Mcp` / `Control` のエラーは応答で返すだけで、画面には出さない。
+
+### 4.1 モーダルダイアログと再入
+
+ファイルダイアログや `TaskDialog` は内部でメッセージループを回すので、開いている間にも
+`WM_APP_REQUEST` や `WM_APP_JOB_DONE` が届く。`App` への再入を防ぐため、次を守る。
+
+- ダイアログは `dispatch` の中から開かない。`dispatch` は「ダイアログが必要」という結果(`Deferred`)を返し、
+  呼び出し元が `App` の借用を手放してからダイアログを開き、利用者の選択を新しい `Request` として `dispatch` に渡す。
+  元の要求の `reply` は、その新しい要求に引き継ぐ(取り消されたら `cancelled` を返す)。
+- ダイアログを開いている間(`modal_depth > 0`)は、`WM_APP_*` のハンドラーはキューから取り出さない。
+  閉じた直後に、自分宛てに `WM_APP_REQUEST` と `WM_APP_JOB_DONE` を 1 回ずつ投げて、たまった分を処理する。
+- `WM_APP_RENDER_DONE` と `WM_PAINT` はダイアログ中も処理してよい(`App` の表示用の部分だけに触る)。
 - `open_image` のジョブ中は、タブバーに「読み込み中…」の仮タブを出す(§7.2)。
 
 ## 5. ビュー状態
@@ -209,6 +222,10 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 - キャンバスの範囲には、ビットマップの下に市松模様(8 DIP 角、`#3a3a3a` と `#444444`)を描く。透明部分がそこに透ける。
 - キャンバスの外はテーマの背景色。
 - レンダーターゲットは `ID2D1HwndRenderTarget`。`D2DERR_RECREATE_TARGET` を受けたらターゲットとビットマップを作り直す。
+- **座標は物理ピクセルで統一する**。レンダーターゲットを作ったら `SetDpi(96.0, 96.0)` を呼び、Direct2D の単位を 1 px にする。
+  DIP から px への換算(§7)は自前で行う(Direct2D にも拡大させると二重になる)。
+- ブラシやビットマップなどのデバイス依存リソースは、レンダーターゲットごとに作る
+  (`--ui-snapshot` の `IWICBitmap` ターゲットには、ウィンドウ用のリソースを使い回せない)。
 - `WM_SIZE` で `Resize` し、`fit` なら倍率を計算し直して再レンダリングを要求する。
 - 描画はすべて `ID2D1RenderTarget` に対して行う(`--ui-snapshot` で `IWICBitmap` のレンダーターゲットに同じ描画をするため)。
 
@@ -290,10 +307,12 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 
 スライダー 1 行の構成: ラベル(幅 96)、つまみ付きのバー、数値欄(幅 48)。高さ 26。
 
-- ドラッグ: `begin_gesture` → 値を変えるたびに `set_adjustments` → 離したら `end_gesture`。
+- ドラッグ: `begin_gesture` コマンド → 値を変えるたびに `set_adjustments` → 離したら `end_gesture` コマンド(01 §7、§9.5)。
 - ダブルクリック: 既定値に戻す。ホイール: 1 段階(下の「刻み」)。`Shift` + ドラッグ: 1/10 の速さ。
 - 数値欄: クリックで編集(自前の 1 行入力。数字、`-`、`.`、BackSpace、Enter で確定、Esc で取り消し)。
 - 既定値でない項目は、ラベルをアクセント色で描く。
+
+範囲・刻み・表示桁は 01 §6.1 のパラメータ表から取る(下の表はその写し。食い違ったら 01 が正)。
 
 | 項目 | 表示範囲 | 刻み | 表示桁 |
 |------|----------|------|--------|
@@ -339,7 +358,7 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 | 右 / 左に 90 度 | `R` / `Shift+R` |
 | 左右 / 上下反転 | `H` / `Shift+H` |
 | 補正前を表示 | `\` を押している間 |
-| 検出枠の表示切り替え | `D` |
+| 検出枠の表示切り替え(`set_show_regions`) | `D` |
 | 自動切り出し / 自動水平化 | `Ctrl+D` / `Ctrl+L` |
 | ツール | `V` / `C` / `S` |
 | 確定 / 取り消し(ツール内) | `Enter` / `Esc` |
@@ -356,10 +375,12 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 - 書き出し: `IFileSaveDialog`。ファイルの種類は JPEG / PNG / TIFF、初期値は右パネルの形式。
   初期ファイル名は、`derived` なドキュメントはタイトル、そうでなければ元のファイル名に `_edit` を付けたもの。
   既存ファイルの上書き確認はダイアログが行うので、`overwrite = true` で `export` を呼ぶ。
+- ダイアログの開き方は §4.1 に従う。
 - 未保存のタブを閉じるとき: `TaskDialog` で「"{タイトル}" への変更を書き出しますか?」[書き出す] [破棄] [キャンセル]。
   ウィンドウを閉じるときに未保存のタブが複数あれば、「未保存のタブが n 個あります。破棄して終了しますか?」[終了] [キャンセル] の 1 回だけ。
 - コピー: 編集結果を `Final` 品質・`Rgba8` でレンダリングし、`CF_DIBV5`(32 bit、BGRA)としてクリップボードに置く。1 億画素を超える場合はエラーのトースト。
-- 貼り付け: `CF_DIBV5` → `CF_DIB` → `CF_HDROP`(ファイル)の順に探す。
+- 貼り付け: `CF_DIBV5` → `CF_DIB` → `CF_HDROP`(ファイル)の順に探す。画素データは `Image` に変換し(ミップの作成まで含めてワーカーで行う)、
+  内部コマンド `NewDocumentFromImage` / `AddLayerFromImage`(01 §9.6)で渡す。ファイルの場合は `open_image` / `add_layer`。
 
 ### 7.7 ステータスバー
 
@@ -408,7 +429,7 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 
 - キャンバス上をドラッグして線を引く(引いている間、線と角度を表示する)。
 - 離したら、線の角度 `a`(度、x 軸から時計回り)に対して、最も近い水平・垂直からのずれ `δ` を求める:
-  `δ = a − 90 · round(a / 90)`(`−45 < δ <= 45`)。`rotate(−δ, crop)` を実行する。
+  `δ = a − 90 · round(a / 90)`(`−45 <= δ <= 45`)。`rotate(−δ, crop)` を実行する。
 - 線の長さが 10 px(画面)未満なら何もしない。
 
 ## 9. WIC コーデック (`wic.rs`)
@@ -418,7 +439,9 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 ### 9.1 デコード
 
 1. `CreateDecoderFromFilename`(`WICDecodeMetadataCacheOnDemand`)→ フレーム 0。
-   失敗時: `WINCODEC_ERR_COMPONENTNOTFOUND` などデコーダーが無い場合、拡張子から必要な拡張機能を判定して `codec_missing` を返す(§9.3)。
+   失敗時: `WINCODEC_ERR_COMPONENTNOTFOUND` などデコーダーが見つからない場合、拡張子が §9.3 の表にあり、かつ
+   **その拡張子を扱うデコーダーが 1 つも登録されていない**(`IWICBitmapDecoderInfo::GetFileExtensions` を列挙して調べる)ときだけ
+   `codec_missing` を返す。登録されているのに開けない場合は、壊れたファイルとして `unsupported_format`。
    それ以外は `unsupported_format` または `io`。
 2. 元の画素形式から変換先を決め、`IWICFormatConverter` で変換する。
 
@@ -429,8 +452,9 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 | 1 チャンネルあたり 8 bit を超えるカラー | `GUID_WICPixelFormat64bppRGBA` | `Rgba16` |
 | それ以外(パレットを含む) | `GUID_WICPixelFormat32bppRGBA` | `Rgba8` |
 
-3. EXIF の向きを読む(`IWICMetadataQueryReader`。JPEG は `/app1/ifd/{ushort=274}`、TIFF は `/ifd/{ushort=274}`。無ければ 1)。
-   1 以外なら `IWICBitmapFlipRotator` で向きを適用する。
+3. 向きを読む。フレームの `IWICMetadataQueryReader` に写真メタデータのポリシー名 `System.Photo.Orientation` で問い合わせる
+   (形式ごとのパスを自前で持たない)。取得できなければ 1。1 以外なら `IWICBitmapFlipRotator` で向きを適用する。
+   RAW と HEIC のデコーダーは向きを適用済みの画像を返すことがあるので、二重に回らないか T4-5 で実ファイルを使って確かめる。
 4. `CopyPixels` で `Image` のバッファに読む(大きな画像は 1024 行ずつ)。
 5. DPI は `GetResolution`(0 や異常値は 96)。ICC は `GetColorContexts` で最初のプロファイルのバイト列。
 
@@ -442,9 +466,11 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 - オプション(`IPropertyBag2`): JPEG は `ImageQuality`(0.0〜1.0)、TIFF は `TiffCompressionMethod`
   (1 bit は `WICTiffCompressionCCITT4`、他は `WICTiffCompressionLZW`)。
 - `SetResolution` で DPI、`SetColorContexts` で ICC を設定する(失敗しても続行する)。
-- **EXIF の引き継ぎ**: `metadata_from` があり、元と出力が同じコンテナ形式(JPEG→JPEG、TIFF→TIFF)の場合、
-  元ファイルのフレームの `IWICMetadataBlockReader` を、出力フレームの `IWICMetadataBlockWriter::InitializeFromBlockReader` に渡す。
-  そのうえで向きのタグを 1 に書き換える(`IWICMetadataQueryWriter`)。失敗しても書き出しは続行する。形式が違う場合は引き継がない。
+- **EXIF の引き継ぎ**: `metadata_from` があり、元も出力も JPEG の場合だけ行う。
+  元ファイルのフレームの `IWICMetadataBlockReader` を、出力フレームの `IWICMetadataBlockWriter::InitializeFromBlockReader` に渡し、
+  そのうえで向きを 1 に書き換える(`System.Photo.Orientation`)。失敗しても書き出しは続行する。
+  TIFF は画像の構造を表すタグが同じ場所にあり、丸ごと写すと壊れるので引き継がない。
+- `EncodeBuffer` の `Bilevel`(1 画素 1 バイト)は、ここで 1 bit に詰める。
 - `encode_memory` は `IStream`(`CreateStreamOnHGlobal`)に書く。
 
 (要確認: GUID 名、プロパティ名、メタデータのパスは WIC のドキュメントで確かめる。)

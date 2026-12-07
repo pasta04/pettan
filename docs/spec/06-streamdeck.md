@@ -15,7 +15,7 @@ streamdeck/
 ├─ src/
 │  ├─ plugin.ts            # アクションの登録、接続の開始
 │  ├─ pettan-client.ts     # パイプ接続、JSON-RPC、再接続、状態の購読(§3)
-│  ├─ params.ts            # 調整パラメータの表(名前、表示名、範囲、既定値、刻み、桁)(§4)
+│  ├─ params.ts            # params.generated.json の読み込みと表示名(§4.3)
 │  ├─ render.ts            # キー画像(SVG)の生成(§5)
 │  └─ actions/             # アクションごとに 1 ファイル
 ├─ test/                   # vitest。pettan-client と params、render の単体テスト
@@ -46,7 +46,7 @@ streamdeck/
   "Nodejs": { "Version": "20", "Debug": "enabled" },
   "Software": { "MinimumVersion": "6.5" },
   "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
-  "Icon": "imgs/plugin/icon",
+  "Icon": "imgs/plugin/icon",              // 要確認: プラグインとカテゴリのアイコンは PNG が必要な場合がある(validate の結果に従う)
   "CategoryIcon": "imgs/plugin/category",
   "Actions": [ /* §4 */ ]
 }
@@ -68,8 +68,7 @@ export class PettanClient extends EventEmitter {
 }
 ```
 
-- パイプ名: `\\\\.\\pipe\\pettan-` + ユーザー名(`os.userInfo().username` を小文字にし、`[a-z0-9]` 以外を `_` に)。
-  環境変数 `PETTAN_PIPE` があればそれを使う。
+- パイプ名: 04 §1.1 の規則(`\\\\.\\pipe\\` + `{name}`。ユーザー名は `os.userInfo().username`。`PETTAN_PIPE` があればそれを `{name}` にする)。
 - 接続: `net.connect(pipeName)`。接続したらハンドシェイク `{"pettan":1,"role":"control","client":"streamdeck/<版>"}` を送り、
   `ok` を確認してから `subscribe` を呼ぶ。
 - 受信: `\n` で行に分け、JSON として解釈する。`id` があれば保留中の要求を解決し、`method == "state"` なら `state` を更新してイベントを出す。
@@ -112,42 +111,49 @@ UUID は `com.pasta04.pettan.<下の名前>`。設定はプロパティインス
 | 名前 | 表示名 | 設定 | 回転 | 押し込み | タッチ |
 |------|--------|------|------|----------|--------|
 | `adjust-dial` | 調整ダイヤル | `param`、`step`(1 目盛りあたり。既定は §4.3 の刻み) | `nudge_adjustment {param, delta: ticks × step}` | そのパラメータをリセット | 同じ(リセット) |
-| `angle-dial` | 角度ダイヤル | `step`(既定 0.1 度) | `nudge_angle {delta: ticks × step}` | `auto_straighten` | 長押しで `reset_frame` |
+| `angle-dial` | 角度ダイヤル | `step`(既定 0.1 度) | `nudge_angle {delta: ticks × step}` | `reset_angle`(微小角を 0 に戻す) | `auto_straighten` |
 | `zoom-dial` | ズームダイヤル | — | `nudge_zoom {steps: ticks}` | `set_zoom {mode: "fit"}` | `set_zoom {mode: "actual"}` |
 | `tab-dial` | タブダイヤル | — | `switch_tab`(`ticks` の回数だけ) | — | — |
 
-- 回転イベントは 1 回に複数目盛り(`ticks`)を持ちうる。まとめて 1 コマンドにする。
+- 回転イベントは 1 回に複数目盛り(`ticks`)を持ちうる。まとめて 1 コマンドにする(`tab-dial` だけは `|ticks|` 回 `switch_tab` を送る)。
 - 短時間に多数の回転が来る場合は、前の要求の応答を待たずに送ってよい(本体側で順に処理され、アンドゥは 1 件にまとまる)。
 
 ### 4.3 パラメータの表 (`params.ts`)
 
-01 §6 と同じ内容を持つ。プロパティインスペクターの選択肢、表示名、ダイヤルの既定の刻み、値の書式に使う。
+定義は 01 §6.1 のパラメータ表(Rust 側)が唯一の元で、`cargo run -p pettan-core --example dump_params` が出力する
+`streamdeck/src/params.generated.json` をリポジトリに含めて読み込む。CI で再生成して差分がないことを確認する([07-build-ci.md](07-build-ci.md) §3)。
+TypeScript 側が持つのは表示名だけ。
 
-| `param` | 表示名 | 範囲 | 既定 | ダイヤルの刻み | 桁 |
-|---------|--------|------|------|----------------|----|
-| `exposure` | 露出 | −5〜5 | 0 | 0.05 | 2 |
-| `brightness` | 明るさ | −100〜100 | 0 | 1 | 0 |
-| `contrast` | コントラスト | −100〜100 | 0 | 1 | 0 |
-| `highlights` | ハイライト | −100〜100 | 0 | 1 | 0 |
-| `shadows` | シャドウ | −100〜100 | 0 | 1 | 0 |
-| `black_point` | 黒点 | 0〜1 | 0 | 0.004 | 3 |
-| `white_point` | 白点 | 0〜1 | 1 | 0.004 | 3 |
-| `gamma` | ガンマ | 0.1〜10 | 1 | 0.02 | 2 |
-| `temperature` | 色温度 | −100〜100 | 0 | 1 | 0 |
-| `tint` | 色かぶり補正 | −100〜100 | 0 | 1 | 0 |
-| `saturation` | 彩度 | −100〜100 | 0 | 1 | 0 |
-| `vibrance` | 自然な彩度 | −100〜100 | 0 | 1 | 0 |
-| `hue` | 色相 | −180〜180 | 0 | 1 | 0 |
-| `sharpen` | シャープ | 0〜100 | 0 | 1 | 0 |
-| `denoise` | ノイズ除去 | 0〜100 | 0 | 1 | 0 |
-| `binarize.threshold` | しきい値 | 0〜255 | 128 | 1 | 0 |
-| `binarize.radius` | 2 値化 半径 | 2〜200 | 25 | 1 | 0 |
-| `binarize.offset` | 2 値化 オフセット | −64〜64 | 10 | 1 | 0 |
-| `binarize.softness` | 2 値化 なめらかさ | 0〜100 | 0 | 1 | 0 |
+| `param` | 表示名 |
+|---------|--------|
+| `exposure` | 露出 |
+| `brightness` | 明るさ |
+| `contrast` | コントラスト |
+| `highlights` | ハイライト |
+| `shadows` | シャドウ |
+| `black_point` | 黒点 |
+| `white_point` | 白点 |
+| `gamma` | ガンマ |
+| `temperature` | 色温度 |
+| `tint` | 色かぶり補正 |
+| `saturation` | 彩度 |
+| `vibrance` | 自然な彩度 |
+| `hue` | 色相 |
+| `sharpen` | シャープ |
+| `denoise` | ノイズ除去 |
+| `grayscale` | グレースケール |
+| `invert` | 階調反転 |
+| `binarize.enabled` | 2 値化 |
+| `binarize.method` | 2 値化 方式 |
+| `binarize.threshold` | しきい値 |
+| `binarize.radius` | 2 値化 半径 |
+| `binarize.offset` | 2 値化 オフセット |
+| `binarize.softness` | 2 値化 なめらかさ |
 
-この表と Rust 側の定義がずれないよう、Rust 側に「パラメータ表を JSON で出力するテスト補助」を置き、
-生成した `streamdeck/src/params.generated.json` をリポジトリに含める。CI で再生成して差分がないことを確認する
-([07-build-ci.md](07-build-ci.md) §3)。表示名は TypeScript 側で持つ。
+- **刻み**: ダイヤルの 1 目盛りの既定は表の `step`。`adjust` キーの既定は `step × 5`。
+  設定画面とキーの表示は、内部値に `display_scale` を掛けた表示値で行い(黒点・白点は 0〜255)、送るときに内部値へ戻す。
+- **書式**: 表示値を `digits` 桁で表示する。GUI のパネル(05 §7.4)と同じ見え方になる。
+- 数値でないパラメータ(`kind` が `bool` / `enum`)は `toggle` アクションだけが選べる。
 
 ## 5. 表示
 
@@ -176,7 +182,7 @@ UUID は `com.pasta04.pettan.<下の名前>`。設定はプロパティインス
 | アクション | title | value | indicator(バー、0〜100) |
 |------------|-------|-------|--------------------------|
 | `adjust-dial` | パラメータの表示名 | 現在値 | `(値 − 最小) / (最大 − 最小) × 100` |
-| `angle-dial` | 角度 | `-1.30°` | `(角度 + 45) / 90 × 100` を 0〜100 に丸める |
+| `angle-dial` | 角度 | `-1.30°`(`state.active.angle`) | `(角度 + 45) / 90 × 100` |
 | `zoom-dial` | ズーム | `25%` | `log2(zoom / 0.01) / log2(3200) × 100` |
 | `tab-dial` | タブ | タイトル(長ければ省略) | バーなし(レイアウト `$A1`) |
 
@@ -193,7 +199,7 @@ UUID は `com.pasta04.pettan.<下の名前>`。設定はプロパティインス
 
 - `param` は `<sdpi-select>`。選択肢は §4.3 の表(`toggle` は 4 項目)。
 - `step`、`value`、`angle`、`quality` は `<sdpi-textfield>` か `<sdpi-range>`。
-- `adjust` の `step` の既定は `+5`(`exposure` は `+0.25`)。`param` を変えたら既定の刻みに置き換える。
+- `adjust` の `step` の既定は §4.3 のとおり(表示値で `step × 5 × display_scale`)。`param` を変えたら既定の刻みに置き換える。
 - 設定の既定値はアクション側(`onWillAppear`)でも補う(設定が空でも動くように)。
 
 ## 7. テスト

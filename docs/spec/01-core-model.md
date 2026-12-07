@@ -55,7 +55,10 @@ R(a) = | cos a   -sin a |
 |------|------|
 | レイヤー空間 | 各画像レイヤーのピクセル座標 |
 | ベース空間 | ドキュメントの基準座標。最初に開いた画像のピクセル座標と一致する |
-| キャンバス空間 | 出力画像のピクセル座標。MCP・UI・Stream Deck が扱うのは常にこれ |
+| キャンバス空間 | 出力画像のピクセル座標。MCP・UI・Stream Deck が扱う座標は、下の例外を除いてこれ |
+
+**例外**: `LayerTransform`(§4.2)だけはベース空間で表す。フレームを回転・切り抜きしても
+レイヤー同士の位置関係が変わらないようにするため。`update_layer` の説明文にもそう書く。
 
 ## 3. 画像
 
@@ -77,12 +80,16 @@ pub struct Image {
 - ミップ: レベル `n` はレベル `n-1` を 2×2 の箱型平均で縮小したもの(奇数の端は 1 画素を複製して平均)。
   長辺が 256 以下になったら打ち切る。色画像はアルファを掛けてから平均し、割り戻す。
 - `Image` は生成後に変更しない。共有は `Arc<Image>`。
+- ミップは、画像を作るジョブ(`open_image`、`add_layer`)が**デコード直後にジョブの中で作っておく**
+  (`Image::ensure_mips()`)。レンダラーは作成済みを前提にしてよい。`OnceLock` による遅延生成は、
+  テストなどでジョブを通さずに作った画像のための保険。
+- **キャンバスの上限**も同じ(各辺 65535、4 億画素)。これを超えるフレームを作る操作は `invalid_argument`(§5)。
 
 ## 4. ドキュメント
 
 ```rust
 pub type DocId = u32;      // セッション内で 1 から連番。再利用しない
-pub type LayerId = u32;    // セッション内で一意。1 から連番。再利用しない
+pub type LayerId = u32;    // ドキュメント内で一意。1 から連番。再利用しない(切り抜きで複製したドキュメントは同じ番号を引き継ぐ)
 
 #[derive(Clone)]
 pub struct Document {
@@ -95,12 +102,13 @@ pub struct Document {
     pub revision: u64,                  // state が変わるたびに +1
     pub saved_revision: Option<u64>,    // 最後に書き出したときの revision
     pub history: History,
+    pub next_layer_id: LayerId,         // アンドゥで巻き戻さない(番号を再利用しないため)
 }
 
 #[derive(Clone, PartialEq)]
 pub struct DocState {                   // アンドゥの対象になる部分
     pub frame: Frame,
-    pub layers: Vec<Layer>,             // 下から上の順。必ず 1 枚以上
+    pub layers: Vec<Layer>,             // 下から上の順。画像レイヤーを必ず 1 枚以上含む
     pub selected_layer: LayerId,
 }
 
@@ -169,8 +177,11 @@ q = frame.center + R(frame.angle) · F · (p − s/2)
 q = (w/2 + tx, h/2 + ty) + R(rotation) · diag(scale_x, scale_y) · ((x, y) − (w/2, h/2))
 ```
 
-既定値では恒等写像になる。追加した画像レイヤーの初期位置は、`tx, ty` を調整して
-レイヤーの中心が現在のキャンバス中心に来るようにする。
+既定値では恒等写像になる。
+
+`add_layer` で追加する画像レイヤーの初期値は、**現在のキャンバス上で、中央に、傾きも反転もなく見える**ように決める:
+`rotation = frame.angle`、`scale_x = frame.flip_h ? -1 : 1`、`scale_y = 1`、
+`(tx, ty) = frame.center − (w/2, h/2)`。
 
 ## 5. 操作 (`ops.rs`)
 
@@ -186,7 +197,8 @@ q = (w/2 + tx, h/2 + ty) + R(rotation) · diag(scale_x, scale_y) · ((x, y) − 
 | `flip(horizontal)` | `flip_h` を反転 |
 | `flip(vertical)` | `flip_h` を反転し、`angle' = f.angle + 180` |
 | `crop(r: RotRect)` | `center' = f.map(r.cx, r.cy)`、`size' = (round(r.width), round(r.height))`、`angle' = f.angle + σ·r.angle` |
-| `reset_frame()` | 最下層の画像レイヤーを基準に、開いた直後のフレームへ戻す |
+| `reset_frame()` | 最下層の画像レイヤー(`w × h`、変形 `t`)の外形に合わせる: `center = (w/2 + t.tx, h/2 + t.ty)`、`size = (round(w·\|t.scale_x\|), round(h·\|t.scale_y\|))`、`angle = t.rotation`、`flip_h = false` |
+| `reset_angle()` | `rotate(−fine_angle, keep)`(下記) |
 
 `θ` は「画像を画面上で時計回りに `θ` 度回す」という意味。`angle'` は `(-180, 180]` に正規化する。
 90 度の倍数との差が `1e-9` 未満なら、`sin`/`cos` に丸めた厳密値(0, ±1)を使い、大きさも整数に保つ。
@@ -214,11 +226,14 @@ else:
 
 `n = 0` のときは `(w, h)` をそのまま返す。
 
-`crop` の入力検査: `width`・`height` は 1 以上。上限は 65535。範囲がキャンバスの外に出ることは許す
-(外側は透明になる)。
+**微小角** `fine_angle`: 画像の見かけの回転角 `a = −σ·f.angle` から 90 度単位の回転を除いたもの。
+`fine_angle = a − 90·round(a / 90)`、範囲は `[-45, 45]`。ステータスバー、状態通知、角度ダイヤルが使う。
+
+**大きさの検査**(`crop`、`rotate(expand)`、`extract_regions`): 新しいキャンバスの幅・高さは各 1 以上 65535 以下、
+画素数 4 億以下。外れたら `invalid_argument`。範囲がキャンバスの外に出ることは許す(外側は透明になる)。
 
 レイヤーの操作(`add_layer`、`update_layer`、`delete_layer`、順序変更)と調整値の変更も `ops.rs` に置く。
-最後の 1 枚のレイヤーは削除できない(`invalid_argument`)。
+最後の 1 枚の**画像レイヤー**は削除できない(`invalid_argument`)。`update_layer.index` と `add_layer.index` は範囲内に丸める。
 削除したレイヤーが選択中だった場合、1 つ下(なければ 1 つ上)を選択する。
 
 ## 6. 調整値
@@ -258,12 +273,47 @@ pub struct Binarize {
 ```
 
 - 値の設定時、範囲外は**範囲内に丸める**(エラーにしない)。NaN と無限大は `invalid_argument`。
-- `white_point − black_point` は `1/255` 以上を保つ。破る設定は、後から設定した側を相手に合わせて丸める。
+- `white_point − black_point` は `1/255` 以上を保つ。破る設定は、**そのコマンドで変えた側**を相手に合わせて丸める。
+  1 つのコマンドで両方を変えた場合は `white_point` を `black_point + 1/255` に上げ、1 を超えるなら `black_point` を下げる。
 - パラメータ名(文字列)は上のフィールド名。2 値化は `binarize.enabled` のようにドットでつなぐ。
   この名前を MCP、コントロール API、Stream Deck の設定で共通に使う。
 - `Adjustments::is_identity()` は、全項目が既定値(2 値化は `enabled = false`)のとき真。
 
 数式は [02-imaging.md](02-imaging.md) §4。
+
+### 6.1 パラメータ表
+
+パラメータの名前・範囲・既定値・刻みは、次の表を唯一の定義とする。GUI のスライダー、`nudge_adjustment` の丸め、
+Stream Deck([06-streamdeck.md](06-streamdeck.md) §4.3)がこれを使う。
+
+```rust
+pub enum ParamKind { Number, Bool, Enum(&'static [&'static str]) }
+pub struct ParamSpec {
+    pub name: &'static str,      // "contrast"、"binarize.threshold" など
+    pub kind: ParamKind,
+    pub min: f32, pub max: f32, pub default: f32,   // Bool は 0/1、Enum は添字
+    pub step: f32,               // 1 段階の変化量(内部値)。ホイール、ダイヤルの 1 目盛り
+    pub display_scale: f32,      // 表示値 = 内部値 × display_scale
+    pub digits: u8,              // 表示の小数桁
+}
+pub const PARAMS: &[ParamSpec] = &[ /* 下の表 */ ];
+```
+
+| name | 範囲 | 既定 | step | display_scale | digits |
+|------|------|------|------|---------------|--------|
+| `exposure` | −5〜5 | 0 | 0.05 | 1 | 2 |
+| `black_point` | 0〜1 | 0 | 1/255 | 255 | 0 |
+| `white_point` | 0〜1 | 1 | 1/255 | 255 | 0 |
+| `gamma` | 0.1〜10 | 1 | 0.01 | 1 | 2 |
+| `binarize.threshold` | 0〜255 | 128 | 1 | 1 | 0 |
+| `binarize.radius` | 2〜200 | 25 | 1 | 1 | 0 |
+| `binarize.offset` | −64〜64 | 10 | 1 | 1 | 0 |
+| その他の数値 | §6 の範囲 | §6 の既定 | 1 | 1 | 0 |
+| `grayscale`、`invert`、`binarize.enabled` | Bool | false | — | — | — |
+| `binarize.method` | Enum `["fixed", "adaptive"]` | `fixed` | — | — | — |
+
+`cargo run -p pettan-core --example dump_params` は、この表を JSON 配列
+(`[{name, kind, min, max, default, step, display_scale, digits, values?}]`)で標準出力に書く。
 
 ## 7. 履歴
 
@@ -283,7 +333,9 @@ struct Entry { state: DocState, label: &'static str }
 - **まとめ(コアレス)**: 連続する小さな変更を 1 件にまとめる。
   - キーは `CoalesceKey { layer: LayerId, param: ParamKey }`(`ParamKey` は調整パラメータ名、または `Angle`、`LayerTransform`)。
   - 直前の変更と同じキーで、かつ 800 ms 以内なら、新しいエントリを積まずに状態だけ更新する。
-  - UI のドラッグは `begin_gesture(key)` 〜 `end_gesture()` で囲み、その間は時間に関係なくまとめる。
+  - UI のドラッグは `begin_gesture` 〜 `end_gesture` コマンド(§9.5)で囲み、その間は同じドキュメントへの変更を
+    キーや時間に関係なく 1 件にまとめる。ジェスチャー中に**別の入口**(`origin` が違う)から同じドキュメントを変更する
+    コマンドが来たら、その前にジェスチャーを終了扱いにする(以降のドラッグの変更は新しい 1 件になる)。
   - まとめの対象になるコマンドは `set_adjustments`(1 パラメータだけを変える場合)、`nudge_adjustment`、`nudge_angle`、
     `update_layer`(`transform` または `opacity` だけを変える場合)。
 - `undo` / `redo` は現在の状態を反対側に積んで入れ替える。空のときは `invalid_argument`(メッセージ「元に戻す操作がありません」)。
@@ -297,17 +349,17 @@ pub struct Session {
     pub active: Option<DocId>,
     pub detections: HashMap<DocId, Detection>,
     next_doc_id: DocId,
-    next_layer_id: LayerId,
 }
 
-pub struct Detection { pub revision: u64, pub regions: Vec<Region> }
+pub struct Detection { pub frame: Frame, pub regions: Vec<Region> }   // frame は検出時のフレーム
 ```
 
 - `document_id` を省略したコマンドは `active` を対象にする。開いているタブがなければ `not_found`。
-- `detections[doc]` は直近の `detect_regions` の結果。ドキュメントの**フレームが変わったら**無効とみなす
-  (保存した `revision` 時点のフレームと現在のフレームが等しいかで判定する。調整値の変更では無効にしない)。
-- タイトル: 開いたファイルはファイル名。切り抜きは `"{元の拡張子なしファイル名} ({n})"`(`n` は元ドキュメントごとに 1 から連番)。
-  貼り付けは `"無題 {n}"`。
+- `detections[doc]` は直近の `detect_regions` の結果。**保存した `frame` と現在のフレームが等しいときだけ有効**とする
+  (調整値やレイヤーの変更では無効にしない)。
+- タイトル: 開いたファイルはファイル名。切り抜きは `"{元のタイトルから拡張子を除いたもの} ({n})"`、
+  貼り付けは `"無題 {n}"`。どちらも `n` は、開いているタブのタイトルと重複しない最小の正の整数。
+- アクティブなタブを閉じたら、右隣(無ければ左隣)をアクティブにする。タブが無くなれば `active = None`。
 
 ### 8.1 コマンドの実行モデル
 
@@ -338,10 +390,42 @@ impl Job {
 impl Command { pub fn is_job(&self) -> bool; }
 ```
 
-- `finish_job` での競合: ジョブ開始後にドキュメントが閉じられていたら `not_found`。
-  フレームに依存する結果(`auto_trim`、`auto_straighten`、`auto_extract`)は、
-  開始時とフレームが変わっていたら `conflict`。調整値を書き戻すだけの結果(`auto_adjust`)はそのまま適用する。
 - 同じドキュメントに対するジョブの同時実行は許す。順序は `finish_job` が呼ばれた順。
+
+**`start_job` で決めること**: 対象のドキュメントとレイヤー(`layer_id` 省略時の選択中レイヤーを含む)は
+`start_job` の時点で確定し、ID としてジョブに持たせる。
+
+**`finish_job` の規則**: 結果は常に**その時点の最新の状態**に対して適用する(スナップショットで上書きしない)。
+
+| 状況 | 動作 |
+|------|------|
+| ドキュメントが閉じられていた | `not_found` |
+| 対象レイヤーが削除されていた | `not_found` |
+| `detect_regions`、`estimate_skew`、`auto_trim`、`auto_straighten`、`auto_extract` で、開始時とフレームが変わっていた | `conflict`(検出結果は保存しない) |
+| `auto_adjust` | 計算した項目だけを現在の調整値に書き込む: `levels` → `black_point`・`white_point`、`white_balance` → `temperature`・`tint`、`threshold` → `binarize.enabled`・`binarize.threshold` |
+| `auto_trim`、`auto_straighten` | 現在の `DocState` に `ops::crop` / `ops::rotate` を適用する |
+| `add_layer(image)` | 現在のレイヤー列に挿入する。`index` は範囲内に丸める。初期変形は現在のフレームから決める(§4.2) |
+| `export` | `saved_revision` をジョブ開始時の `revision` にする |
+
+### 8.2 `CommandOutput`
+
+```rust
+pub struct CommandOutput {
+    pub json: serde_json::Value,          // §9 の「結果」。常に JSON オブジェクト
+    pub image: Option<OutputImage>,       // get_preview のときだけ
+}
+pub struct OutputImage { pub bytes: Vec<u8>, pub mime_type: &'static str }
+```
+
+`get_preview` の `json` は §9.1 の `Preview` から `image` を除いたもの。画像は `image` に入れる。
+
+### 8.3 JSON の受け取り方の注意
+
+- `document_id` は各コマンドのフィールドとして個別に定義する(`#[serde(flatten)]` は `deny_unknown_fields` と併用できない)。
+- `export.bit_depth` は文字列 `"auto"` または整数 `1 | 8 | 16`(専用の列挙型に `Deserialize` を手書きする)。
+- `set_zoom` は `mode` と `value` のどちらか一方だけを受け付ける。両方または両方なしは `invalid_argument`。
+- `crop` の `rect` / `rotated_rect`、`extract_regions` の `regions` / `indices` も同様に排他を検査する。
+- 画像そのものを引数に持つコマンド(§9.6)は JSON にできないので `#[serde(skip)]` とし、アプリ内部からだけ作る。
 
 ## 9. コマンド一覧
 
@@ -387,7 +471,7 @@ LayerInfo = { id, name, kind: "image" | "adjustment", visible, opacity, blend,
               transform?: { tx, ty, rotation, scale_x, scale_y },   // image のみ
               width?, height?, bit_depth?,                          // image のみ
               adjustments: Adjustments }
-Preview = { document_id, image: <画像バイト列>, mime_type: "image/jpeg",
+Preview = { document_id, image: <画像バイト列。CommandOutput.image に入る>, mime_type: "image/jpeg",
             width, height,            // プレビュー画像の大きさ
             scale,                    // プレビュー 1px がキャンバス何 px に当たるか(>= 1)
             region: Rect,             // プレビューが写しているキャンバス上の範囲
@@ -411,6 +495,7 @@ Preview = { document_id, image: <画像バイト列>, mime_type: "image/jpeg",
 | `crop` | `rect?: Rect`, `rotated_rect?: RotRect`(どちらか一方が必須) | 即 | ○ | `{width, height}` |
 | `auto_trim` | `background? = "auto"` | J | ○ | `{width, height}` |
 | `reset_frame` | — | 即 | ○ | `{width, height}` |
+| `reset_angle` | — | 即 | ○ | `{angle}` |
 | `auto_straighten` | `method? = "auto"` | J | ○ | `estimate_skew` の結果 + `{applied: bool}` |
 | `auto_extract` | — | J | — | `{regions: [Region], documents: [DocSummary]}` |
 
@@ -426,7 +511,8 @@ Region = { index, cx, cy, width, height, angle, confidence }   // index は 1 �
   画素は共有するので即時に終わる。メタデータは引き継ぎ、`derived = true`、履歴は空、検出結果は引き継がない。
   新しいタブは元のタブの直後に順に挿入する。アクティブなタブは変えない。
 - `nudge_angle`: `rotate(delta, keep)` と同じ結果。微小な回転を連続して行うためのもので、
-  大きさを変えない。結果の `angle` は、`reset_frame` の状態から数えた画像の見かけの回転角(`-σ·frame.angle` を `(-180, 180]` に正規化)。
+  大きさを変えない。結果の `angle` は適用後の `fine_angle`(§5)。
+- `reset_angle`: `fine_angle` を 0 に戻す(90 度単位の回転と切り抜きは保つ)。結果は `{angle: 0}`。
 - `auto_straighten`: `estimate_skew` を行い、`confidence >= 0.3` かつ `|correction_angle| >= 0.02` なら
   `rotate(correction_angle, crop)` を適用して `applied = true`。そうでなければ何もしない。
 - `auto_extract`: `detect_regions` → `confidence >= 0.5` の領域だけを `extract_regions`。1 つも無ければ
@@ -472,9 +558,22 @@ Region = { index, cx, cy, width, height, angle, confidence }   // index は 1 �
 | `nudge_zoom` | `steps: int` | 表示 | `{zoom}` |
 | `set_compare` | `on: bool` | 表示 | `{}` |
 | `set_tool` | `tool`: `"move" \| "crop" \| "straighten"` | 表示 | `{}` |
+| `set_show_regions` | `on?: bool`(省略で切り替え) | 表示 | `{on}` |
+| `begin_gesture` / `end_gesture` | — | 即 | `{}` |
 
 「表示」コマンドは `Session` の状態ではなくアプリのビュー状態を変える。`Session::apply` に渡すと
 `unsupported`(ヘッドレスでは使えない)。アプリ側が `Session` に渡す前に横取りして処理する([05-app-shell.md](05-app-shell.md) §5)。
+
+### 9.6 内部コマンド(JSON にしない)
+
+GUI の貼り付けのように、画素を直接渡す操作のためのコマンド。`App` の中でだけ作る。MCP とコントロール API からは使えない。
+
+| コマンド | 引数 | 種別 | 動作 |
+|----------|------|------|------|
+| `NewDocumentFromImage` | `image: Arc<Image>`, `dpi` | 即 | 「無題 n」のタブを作ってアクティブにする(`derived = true`) |
+| `AddLayerFromImage` | `image: Arc<Image>`, `name` | 即(履歴 ○) | アクティブなドキュメントに画像レイヤーを足す |
+
+呼び出し側が、渡す前に `Image::ensure_mips()` を済ませる(ワーカーで行う)。
 
 ## 10. エラー
 

@@ -5,14 +5,20 @@
 ### 1.1 名前とアクセス制御
 
 ```
-\\.\pipe\pettan-{user}
-{user} = ユーザー名(GetUserNameW)を小文字にし、[a-z0-9] 以外を '_' に置き換えたもの
+\\.\pipe\{name}
+{name} = "pettan-" + ユーザー名(GetUserNameW)を小文字にし、[a-z0-9] 以外を '_' に置き換えたもの
 ```
+
+環境変数 `PETTAN_PIPE` があれば、その値を `{name}` として使う(`[a-z0-9_-]` のみ、64 文字以内。それ以外は無視する)。
+テストで複数のインスタンスを分離するためのもの。単一インスタンス用のミューテックス名も同じ `{name}` から作る(`Local\{name}`)。
+`pettan.exe`、`pettan-mcp.exe`、Stream Deck プラグインが同じ規則で名前を決める。
 
 - サーバー(`pettan.exe`)は `CreateNamedPipeW` に次を指定する。
   - `PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED`、最初のインスタンスには `FILE_FLAG_FIRST_PIPE_INSTANCE` も付ける。
   - `PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS`
   - インスタンス数 `PIPE_UNLIMITED_INSTANCES`、バッファ 64 KiB。
+  - 最初のインスタンスの作成が `ERROR_ACCESS_DENIED` で失敗した場合(同じユーザーが別のログオンセッションで起動済み)は、
+    二次インスタンスとして振る舞う(05 §2.2)。
   - セキュリティ記述子: **現在のユーザーの SID にのみ** `GENERIC_READ | GENERIC_WRITE` を許す DACL
     (SDDL `D:P(A;;GRGW;;;{SID})` を `ConvertStringSecurityDescriptorToSecurityDescriptorW` で変換する)。
 - Rust 製のクライアント(`pettan-mcp.exe`、2 個目の `pettan.exe`)は、接続後に
@@ -55,6 +61,9 @@ Windows の同期ハンドルは、読み込み待ちの間は同じハンドル
 - 5 秒以内に最初の行が来なければ切る。
 - `role: "open"`: `paths`(絶対パス)をそれぞれ `open_image` として実行する(結果は待たない)。
   `activate: true` ならウィンドウを前面に出す(最小化されていれば元に戻す)。応答を返したらサーバーから切る。
+  Windows は他プロセスの要求で前面に出ることを制限するので、クライアントは送信前に
+  `AllowSetForegroundWindow(サーバーの PID)` を呼ぶ(PID は `GetNamedPipeServerProcessId`)。
+  開けなかったファイルのエラーは、GUI のトーストで見せる。
   `paths` が空なら前面に出すだけ。
 - `role: "mcp"`: 以降は MCP の JSON-RPC(§3)。
 - `role: "control"`: 以降はコントロール API(§5)。
@@ -67,19 +76,21 @@ Windows の同期ハンドルは、読み込み待ちの間は同じハンドル
 書くスレッド: チャネルから行を受け取って書く
 ```
 
-UI スレッドとのやりとりは [05-app-shell.md](05-app-shell.md) §4。接続スレッドは UI スレッドの応答を待つ間ブロックしてよいが、
-MCP では 1 接続で複数の要求が並行しうるので、要求ごとに応答用チャネルを作り、応答は完了した順に書く
-(JSON-RPC の `id` で対応づける)。
+UI スレッドとのやりとりは [05-app-shell.md](05-app-shell.md) §4。**読むスレッドは UI スレッドの応答を待たない**。
+要求を送ったらすぐ次の行を読みに戻る(MCP では 1 接続で複数の要求が並行しうる)。
+応答は、要求に付けたクロージャ(`Request.reply`)が UI スレッド上で文字列に整形し、書くスレッドのチャネルに入れる。
+したがって応答は完了した順に書かれる(JSON-RPC の `id` で対応づける)。
+クロージャが必要とする接続の状態(合意したプロトコル版)は、値をコピーして持たせる。
 
 アプリ終了時は、全接続を閉じてから終了する(クライアントは EOF を受け取る)。
 
 ## 2. `pettan-mcp.exe`(stdio ブリッジ)
 
-コンソールサブシステムの小さな実行ファイル。依存は `windows` クレートのみ。
+コンソールサブシステムの小さな実行ファイル。依存は `windows` クレートのみ(ハンドシェイクの JSON は固定の文字列で、応答は `"ok":true` を含むかだけを見る)。
 
 ```
 1. パイプに接続を試みる(CreateFileW、FILE_FLAG_OVERLAPPED)。
-2. ERROR_FILE_NOT_FOUND なら、自分と同じフォルダの pettan.exe を引数なしで起動し(CreateProcessW、DETACHED_PROCESS)、
+2. ERROR_FILE_NOT_FOUND なら、自分と同じフォルダの pettan.exe を引数なしで起動し(下記)、
    100 ms 間隔で最大 10 秒、接続を再試行する。ERROR_PIPE_BUSY なら WaitNamedPipeW で待って再試行。
 3. サーバーの所有者を確認する(§1.1)。
 4. ハンドシェイク {"pettan":1,"role":"mcp"} を送り、応答の ok を確認する。
@@ -87,11 +98,15 @@ MCP では 1 接続で複数の要求が並行しうるので、要求ごとに�
    スレッド B: パイプから 1 行読む → stdout へ書いてフラッシュ。パイプが切れたら終了コード 0。
 ```
 
+- `pettan.exe` の起動: `CreateProcessW` に **`bInheritHandles = FALSE`** を指定する(stdio のハンドルを引き継がせると、
+  ブリッジが終了しても MCP クライアントが EOF を受け取れない)。フラグは `DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB`
+  (MCP クライアントがブリッジをジョブオブジェクトに入れていても、アプリが巻き添えで終了しないように)。
+  `ERROR_ACCESS_DENIED` で失敗したら `CREATE_BREAKAWAY_FROM_JOB` を外してやり直す。
 - stdout には MCP のメッセージ以外を書かない。診断は stderr に書く。
 - 接続に失敗した場合は stderr に理由を書き、終了コード 1。
   (MCP クライアントには起動失敗として見える。)
 - `pettan.exe` の場所は環境変数 `PETTAN_EXE` で上書きできる(開発・テスト用)。
-- パイプ名は環境変数 `PETTAN_PIPE` で上書きできる(テストで複数インスタンスを分離するため。`pettan.exe` 側も同じ変数を見る)。
+- パイプ名は環境変数 `PETTAN_PIPE` で変えられる(§1.1)。起動する `pettan.exe` にも同じ環境変数が引き継がれる。
 
 ## 3. MCP サーバー
 
@@ -102,15 +117,18 @@ pub struct McpConnection { /* 初期化済みか、合意したプロトコル�
 
 pub enum McpAction {
     Reply(String),                              // そのまま 1 行で返す
-    Call { id: serde_json::Value, command: Command },   // 実行して McpConnection::finish_call に結果を渡す
+    Call { id: serde_json::Value, command: Command },   // 実行して format_call_result に結果を渡す
     None,                                       // 通知など、応答不要
 }
 
 impl McpConnection {
     pub fn new() -> Self;
     pub fn handle_line(&mut self, line: &str) -> McpAction;
-    pub fn finish_call(&self, id: serde_json::Value, result: Result<CommandOutput, Error>) -> String;
+    pub fn protocol_version(&self) -> ProtocolVersion;      // Copy。応答の整形に使う
 }
+
+/// 接続の状態に依存しない(別スレッドから呼べる)。
+pub fn format_call_result(version: ProtocolVersion, id: serde_json::Value, result: Result<CommandOutput, Error>) -> String;
 ```
 
 ### 3.1 対応するメソッド
@@ -179,7 +197,8 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 ```
 
 - `structuredContent` は、合意したプロトコル版が `2025-06-18` 以降のときだけ付ける。
-- `get_preview` は `content` の先頭に画像を置く。画像バイト列は JSON の結果(`text` と `structuredContent`)には含めない。
+- `get_preview` は `content` の先頭に画像(`CommandOutput.image`)を置く。`text` と `structuredContent` は
+  `CommandOutput.json`(画像を含まない)で、他のツールと同じ規則で付ける。
 
 ```json
 {
@@ -236,7 +255,7 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 | `auto_adjust` | 調整値を自動で設定する。kind: "levels"(黒点と白点)、"white_balance"(紙の白を基準に色かぶりを取る)、"threshold"(2 値化のしきい値)。 |
 | `list_layers` | レイヤーの一覧を返す(上から下の順)。 |
 | `add_layer` | レイヤーを追加する。kind: "image" は path の画像を重ねる、"adjustment" は下のレイヤー全体に調整を掛けるレイヤー。 |
-| `update_layer` | レイヤーの名前、表示、不透明度、合成モード、位置・回転・拡縮、順序を変える。 |
+| `update_layer` | レイヤーの名前、表示、不透明度、合成モード、位置・回転・拡縮、順序を変える。transform の値は、回転や切り抜きを行う前の元画像の座標系(ベース空間)で表す。現在の値は list_layers で読める。 |
 | `delete_layer` | レイヤーを削除する。 |
 | `select_layer` | 調整の対象になるレイヤーを選ぶ。 |
 | `undo` | 直前の編集を取り消す。 |
@@ -274,7 +293,8 @@ Stream Deck プラグイン用。JSON-RPC 2.0。
 | `subscribe` | `{}` | 現在の `State`。以降、変化のたびに通知 `state` が届く |
 | `unsubscribe` | `{}` | `{}` |
 
-- `execute` は 01 §9 の全コマンドを受け付ける(表示コマンドを含む)。
+- `execute` は 01 §9 の全コマンドを受け付ける(表示コマンドを含む。§9.6 の内部コマンドは除く)。
+- `get_preview` の結果には、画像を base64 にした `image_base64` フィールドを足して返す。
 - エラーは JSON-RPC のエラーとして返す: `code = -32000`、`message = Error.message`、`data = { "code": "<ErrorCode>" }`。
 - `export_quick` で `source_path` が無い場合、アプリは保存ダイアログを出し、利用者が選んだパスで書き出す
   (取り消されたら `cancelled`)。
@@ -291,7 +311,7 @@ State = {
   active: null | {
     document_id, title, dirty,
     width, height,
-    angle,                    // nudge_angle の結果と同じ定義
+    angle,                    // fine_angle(01 §5)。-45..45
     zoom,                     // 1.0 = 100%
     can_undo, can_redo,
     selected_layer_id,

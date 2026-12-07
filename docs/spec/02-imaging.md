@@ -30,8 +30,13 @@ pub fn render(state: &DocState, req: &RenderRequest, cancel: &AtomicBool) -> Res
 バンドは上下左右に余白 `pad` を付けて計算し、最後に余白を捨てる。
 
 ```
-pad = ceil(バンド内で使う空間フィルタの最大半径 [出力 px]) + 2
+pad = ceil(バンド内で使う空間フィルタの半径 [出力 px] の**合計**) + 2
+      # 可視の全レイヤーについて、有効なノイズ除去・シャープ・局所 2 値化の半径を足し合わせる
+      # (フィルタは連鎖するので、最大値ではなく合計が必要)
 ```
+
+空間フィルタは、近傍の画素を**アルファで重み付け**して読む(アルファ 0 の画素は寄与しない。
+窓の平均は `Σ(値·α) / Σα`)。透明部分の未定義な色が縁に混ざるのを防ぐ。
 
 作業バッファは f32 の RGBA(乗算済みアルファ)、値域は名目 0..1(途中で範囲外に出てよい。§4 の各段で丸める箇所を明記)。
 
@@ -62,13 +67,14 @@ for layer in 下から上:
 - **ミップの選択**: `level = clamp(floor(log2(1 / s)), 0, 最大レベル)`。`s >= 1` なら 0。
 - **補間**:
   - `Preview`: 選んだミップでバイリニア。
-  - `Final`: 選んだミップで Catmull-Rom のバイキュービック(4×4 タップ)。結果は 0..1 に丸める(アルファも)。
+  - `Final`: 選んだミップで Catmull-Rom のバイキュービック(4×4 タップ)。アルファを 0..1 に、乗算済みの色を 0..アルファ に丸める(バイキュービックの行き過ぎ対策)。
 - **境界**: 画像の外は透明として読む。色は乗算済みアルファで補間する(縁が自然にぼける)。
 - **画素が 1 対 1 に対応する場合**: 写像が整数の平行移動、90 度単位の回転、反転の組み合わせで、
   出力ピクセルの中心がレイヤーのピクセルの中心にちょうど重なる場合、`Final` の結果は元の画素と
   **ビット単位で一致**しなければならない(テストで確認する)。座標計算を f64 で行い、01 §5 のとおり
   90 度の倍数で厳密な `sin`/`cos` を使えば補間の重みが 0 と 1 になり自然に満たされるが、
   この場合を検出して補間を省く近道を入れてもよい(推奨)。
+- **透明な画素**: アルファ 0 の画素の出力は常に `(0, 0, 0, 0)` とする(元画像がアルファ 0 で色を持っていても捨てる)。
 - 画素値の正規化: 8 bit は `v / 255`、16 bit は `v / 65535`。`Gray*` は `r = g = b = v`、アルファ 1。
 
 ### 3.2 ブレンド
@@ -96,7 +102,7 @@ B(cb, cs) =
 
 `adjust(buf, a)` は、乗算済みアルファを解いた色 `(r, g, b)` に対して、以下を**この順序で**適用し、
 最後にアルファを掛け直す。アルファ 0 の画素は飛ばす。`a.is_identity()` なら何もしない。
-各段は、その段のパラメータが既定値なら飛ばす(結果が変わらないことを保証する)。
+各段は、その段のパラメータが既定値なら飛ばす。どの段も入出力が 0..1 に収まるので、飛ばしても結果は変わらない。
 
 輝度は常に `Y(r, g, b) = 0.2126 r + 0.7152 g + 0.0722 b`(符号化値に対して計算)。
 
@@ -130,7 +136,7 @@ t = temperature / 100;  g = tint / 100
 gr = 2^(0.4 t);  gb = 2^(−0.4 t);  gg = 2^(−0.4 g)
 n  = 0.2126 gr + 0.7152 gg + 0.0722 gb
 k  = 2^exposure / n
-(r, g, b) = to_encoded( to_linear(clamp01(r, g, b)) · (gr, gg, gb) · k )     # 上限は丸めない
+(r, g, b) = clamp01( to_encoded( to_linear(clamp01(r, g, b)) · (gr, gg, gb) · k ) )
 ```
 
 ### 段 3: レベル
@@ -222,9 +228,9 @@ r = g = b = out
 
 `smoothstep(a, b, x) = t²(3 − 2t)`、`t = clamp01((x − a) / (b − a))`。
 
-**縮小表示での扱い**: `Preview` かつ `scale < 1` かつ 2 値化が有効なレイヤーがある場合、
-そのバンドは `scale' = min(1, 2 · scale)` で計算してから 2×2 平均で `scale` に縮める
-(細い線が消えたりモアレが出るのを抑える)。`Final` は常に指定の `scale` で計算する。
+**縮小表示での扱い**: `Preview` かつ `scale <= 0.5` かつ 2 値化が有効なレイヤーがある場合、
+そのバンドは 2 倍の解像度(`2 · scale`)で全工程を計算してから 2×2 平均で縮める
+(細い線が消えたりモアレが出るのを抑える)。`scale > 0.5` のときと `Final` は、指定の `scale` でそのまま計算する。
 
 ### 4.1 実装上の注意
 
@@ -273,7 +279,7 @@ r = g = b = out
 | PNG / TIFF | 1 | `opaque` でなければ `background` と合成。輝度 0.5 以上を白として 1 bit にする |
 | PNG / TIFF | 8 / 16 | 指定の深度で、`auto` と同じ規則(1 bit にはしない) |
 
-4. `Codec::encode_file` で書く。一時ファイル(同じフォルダの `.{name}.pettan-tmp`)に書いてから改名する。
+4. 画素を保存形式に詰め直して `EncodeBuffer` を作り(変換はコアが行う)、`Codec::encode_file` で書く。一時ファイル(同じフォルダの `.{name}.pettan-tmp`)に書いてから改名する。
    `overwrite = false` で既存ファイルがあれば、レンダリングの前に `file_exists` を返す。
 5. DPI と ICC プロファイルを付ける。TIFF の圧縮は 1 bit なら CCITT G4、それ以外は LZW。JPEG の品質は `quality`(1..=100)。
 
@@ -294,16 +300,24 @@ pub struct Decoded {
 pub struct EncodeOptions {
     pub format: FileFormat,            // Jpeg | Png | Tiff
     pub quality: u8,                   // JPEG のみ
-    pub pixel: EncodePixel,            // Bilevel | Gray8 | Gray16 | Rgb8 | Rgb16 | Rgba8 | Rgba16
     pub dpi: (f64, f64),
     pub icc: Option<Arc<[u8]>>,
     pub metadata_from: Option<PathBuf>,   // EXIF を引き継ぐ元ファイル(対応する実装のみ使う)
 }
 
+pub enum EncodePixel { Bilevel, Gray8, Gray16, Rgb8, Rgb16, Rgba8, Rgba16 }
+
+/// エンコーダーに渡す画素。コアが保存形式に変換済み(アルファの除去、背景との合成、グレー化)。
+pub struct EncodeBuffer {
+    pub width: u32, pub height: u32,
+    pub pixel: EncodePixel,
+    pub data: Vec<u8>,     // 行優先、パディングなし。Bilevel は 1 画素 1 バイト(0 か 255)で渡し、1 bit への詰め込みはコーデックが行う
+}
+
 pub trait Codec: Send + Sync {
     fn decode_file(&self, path: &Path) -> Result<Decoded, Error>;
-    fn encode_file(&self, image: &Image, opts: &EncodeOptions, path: &Path) -> Result<u64, Error>;  // 書いたバイト数
-    fn encode_memory(&self, image: &Image, opts: &EncodeOptions) -> Result<Vec<u8>, Error>;
+    fn encode_file(&self, buf: &EncodeBuffer, opts: &EncodeOptions, path: &Path) -> Result<u64, Error>;  // 書いたバイト数
+    fn encode_memory(&self, buf: &EncodeBuffer, opts: &EncodeOptions) -> Result<Vec<u8>, Error>;
 }
 ```
 
@@ -326,7 +340,7 @@ pub trait Codec: Send + Sync {
 
 ### 9.1 グリッド (`overlay = "grid"`)
 
-- 間隔: キャンバス px で `1, 2, 5 × 10^n` の系列のうち、`region` の長辺に 8〜16 本の線が入る最小のもの。
+- 間隔: キャンバス px で `1, 2, 5 × 10^n` の系列のうち、`region の長辺 / 間隔 <= 16` を満たす最小のもの。
 - 線: キャンバス座標が間隔の倍数の位置に、幅 1px の線。色は `#00c8ff`、不透明度 70%。
   各線の両脇 1px を黒・不透明度 30% で縁取る(明暗どちらの背景でも見えるように)。
 - ラベル: 各線のキャンバス座標(整数)を、縦線は上端、横線は左端に描く。
@@ -348,10 +362,10 @@ pub trait Codec: Send + Sync {
 | 対象 | 確認内容 |
 |------|----------|
 | フレーム写像 | 写像と逆写像の往復が `1e-9` 以内。`rotate(θ)` → `rotate(−θ)` で元に戻る(`keep`)。反転と回転の合成が 01 §5 の表どおり |
-| 等倍レンダリング | 無編集のドキュメントの `Final` が元画像とビット一致(8 bit、16 bit、グレー、RGBA) |
+| 等倍レンダリング | 無編集のドキュメントの `Final` が元画像とビット一致(8 bit、16 bit、グレー、RGBA)。RGBA はアルファ 0 の画素を除いて比べ、アルファ 0 の画素は出力が全 0 であること |
 | 90 度回転 | `rotate_90` を 4 回で元画像とビット一致。1 回の結果が画素の並べ替えと一致 |
 | 切り抜き | 軸平行の整数矩形の `crop` が、元画像の部分配列とビット一致 |
-| 回転の精度 | 既知の角度で回した合成画像を逆に回して、中央部の誤差が 8 bit 換算で平均 2 以内 |
+| 回転の精度 | なめらかなテクスチャ(03 §6)を `rotate(θ, expand)` して `Final` でレンダリングし、その結果を**新しい画像として**別のドキュメントにして `rotate(−θ, expand)` でレンダリングする。元画像と重なる中央部(各辺 20% を除く)の平均絶対誤差が 8 bit 換算で 2 以内(θ = 3、17、45 度) |
 | `crop` モードの大きさ | 内接矩形の 4 隅が、回転後の画像の内側にある(透明画素を含まない) |
 | 各調整 | 既定値で恒等。代表値での出力を数式から手計算した期待値と比較(各段 3 点以上) |
 | LUT 最適化 | 参照実装との差が 1 以内(ランダム画像 × ランダムなパラメータ 100 組) |

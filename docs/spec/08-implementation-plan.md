@@ -19,12 +19,13 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
 - [ ] **T1-1 ワークスペースと CI の骨組み**(07 §1、§5、§6)
   - 4 つのクレートを空の状態で作る(`pettan-app` は Windows でウィンドウを 1 枚出すだけ、`pettan-mcp` は何もせず終了、他は空の lib / main)。
   - `ci.yml`(`core` と `windows` のビルドのみ)、`release.yml`(`build-windows` と `release`)、`scripts/check.sh`、`scripts/check-version.ps1`、`CLAUDE.md` の更新、`LICENSE`。
-  - 受け入れ: CI が緑。`v0.0.1-rc.1` のようなタグを push すると、zip がプレリリースに添付される(利用者に依頼して確認する)。
+  - 受け入れ: CI が緑。`v0.1.0-rc.1` のようなタグ(`Cargo.toml` の版と、ハイフンより前が一致するもの)を push すると、zip がプレリリースに添付される(利用者に依頼して確認する)。
 
 ### M2: コア(描画まで)
 
 - [ ] **T2-1 幾何、画像、モデル**(01 §2〜§6)
-  - `geom`、`image`(ミップを含む)、`model`、`error`。`serde` の入出力。
+  - `geom`、`image`(ミップを含む)、`model`、`error`、パラメータ表(01 §6.1)と `dump_params` の例。`serde` の入出力。
+  - `synth`(03 §6 の合成画像。以降のテストが使う)。
   - 受け入れ: 01 の型がそろい、フレーム写像の往復、ミップ、調整値の丸めの単体テストが通る。
 - [ ] **T2-2 レンダラー(再サンプリングと合成)**(02 §1〜§3、§5)
   - 調整なしの `render`。`Preview` / `Final`、3 つの出力形式、バンド並列、取り消し。`ImageCrateCodec`。
@@ -46,7 +47,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
   - `detect_regions`、`estimate_skew`、`auto_trim`、`auto_adjust`、`auto_straighten`、`auto_extract`。合成画像の生成。
   - 受け入れ: 03 §6 の表の全テスト。
 - [ ] **T3-3 MCP とヘッドレスサーバー**(04 §3、§4、07 §4)
-  - `McpConnection`、ツール定義とスキーマ、`pettan-headless`、`dump_params` の例。
+  - `McpConnection`、ツール定義とスキーマ、`pettan-headless`(`--make-asset` を含む)。
   - 受け入れ: 04 §6 の上 3 行。実装者自身がヘッドレスサーバーを MCP クライアントとして使い、
     合成スキャン画像の切り出しを最後まで行って、プレビュー画像を目で確認する(結果の画像を PR に添付する)。
 
@@ -57,7 +58,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
   - 受け入れ: CI の起動計測がジョブサマリーに出る。`window_shown_ms` と `first_frame_ms` の値を PR に書く。
 - [ ] **T4-2 WIC コーデックとジョブ**(05 §4、§9)
   - `WicCodec`、ワーカープール、`App::dispatch`、`open_image` と `export`。
-  - 受け入れ: Windows の CI で、JPEG / PNG / TIFF(8 bit、16 bit、グレー、1 bit)の読み書きの往復テスト、EXIF の向きの適用、存在しない拡張子での `codec_missing`。
+  - 受け入れ: Windows の CI で、JPEG / PNG / TIFF(8 bit、16 bit、グレー、1 bit)の読み書きの往復テスト、EXIF の向きの適用。中身が不正な `.heic` ファイルを開くと `codec_missing` か `unsupported_format` のどちらかになる(ランナーに入っているコーデック次第なので、どちらも合格とする)。未知の拡張子(`.xyz`)は `unsupported_format`。
 - [ ] **T4-3 キャンバスとタブ**(05 §5、§6、§7.2、§7.7、§7.8、§12 の `--script` と `--ui-snapshot`)
   - レンダースレッド、表示、ズーム/パン、タブバー、ステータスバー、トースト、開くダイアログ、ドラッグ&ドロップ。
   - 受け入れ: UI スナップショット(画像を開いた状態、2 つ開いた状態、400% に拡大した状態)が CI の成果物に出て、実装者が画像を見て確認する。`first_image_ms` を PR に書く。
@@ -112,7 +113,8 @@ GitHub のランナーには GPU が無いが、Direct2D はソフトウェア�
 ### 3.1 e2e テスト (`tests/e2e`)
 
 各テストは、固有の `PETTAN_PIPE` を設定して `pettan.exe` を起動し、`pettan-mcp.exe` を子プロセスとして stdio で MCP を話す。
-終了時に `pettan.exe` を終了させる(コントロール API ではなくプロセスを kill してよい)。
+終了時に `pettan.exe` を終了させる。PID はパイプから `GetNamedPipeServerProcessId` で求め、`TerminateProcess` する
+(ブリッジが自動起動した場合も、同じ方法で見つけられる)。
 
 | テスト | 内容 |
 |--------|------|

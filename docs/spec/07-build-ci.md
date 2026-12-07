@@ -76,11 +76,12 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 | クレート | 使う場所 | 用途 |
 |----------|----------|------|
-| `serde`、`serde_json` | core、app、mcp、headless | コマンドと MCP の JSON |
+| `serde`、`serde_json` | core、app、headless、e2e | コマンドと MCP の JSON |
 | `rayon` | core | バンドの並列処理 |
 | `thiserror` | core | エラー型(任意) |
 | `base64` | core | MCP の画像 |
 | `image`(`default-features = false`、`jpeg`・`png`・`tiff`) | core(feature `image-codec`) | テストとヘッドレス用のコーデック |
+| (依存なし) | core(feature `synth`) | 合成スキャン画像の生成(03 §6)。テスト、ヘッドレス、e2e が使う |
 | `windows` | app、mcp、e2e | Win32 / COM。必要な feature だけ有効にする |
 | `embed-manifest` | app(build-dependencies) | マニフェストの埋め込み(`rc.exe` 不要) |
 | `criterion` | core(dev) | ベンチ |
@@ -115,7 +116,7 @@ Linux での確認手順をまとめたスクリプト `scripts/check.sh` を置
 set -euo pipefail
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings                       # Linux(core、headless)
-cargo test --workspace                                                       # default-members のテスト
+cargo test --workspace                                                       # 全クレート(Windows 専用のものは Linux では空)
 cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
 cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
 git diff --exit-code streamdeck/src/params.generated.json
@@ -180,7 +181,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1      # pettan-headless --make-asset で target/assets/ に作る
       - run: cargo test --release -p pettan-app -p pettan-mcp
       - name: End-to-end
         run: cargo test --release -p pettan-e2e -- --test-threads=1
@@ -224,13 +228,16 @@ jobs:
 
 - まだ存在しない部分に対応するジョブ・ステップは、その部分を実装する PR で足す
   (最初から全部を書いて失敗させない)。
-- `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `tests/assets/photo_24mp.jpg` 指定で各 10 回実行し、
+- `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `target/assets/photo_24mp.jpg` 指定で各 10 回実行し、
   中央値を Markdown の表で出力する。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
   `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
   終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。
-- テスト用の画像は `tests/assets/` に置く。大きなファイルを避けるため、24MP の JPEG などは
-  テストの初回に合成して `target/` 以下に作る(`pettan-headless` の補助コマンド `--make-asset` で生成する)。
+- **テスト用の画像はリポジトリに置かず、生成する**。`pettan-headless --make-asset <種類> <出力パス>` が
+  `pettan_core::synth` を使って作る。種類: `photo_24mp`(6000×4000 の JPEG)、`scan_3items`(原稿 3 枚の合成スキャン、PNG)、
+  `scan_text`(傾いた文書、PNG)、`gray16`(16 bit グレーの TIFF)。`scripts/make-assets.ps1` が全種類を `target/assets/` に作る。
+- e2e テストは、実行ファイルを環境変数 `PETTAN_BIN_DIR`(既定: ワークスペースの `target/release`。
+  `CARGO_MANIFEST_DIR` からの相対で求める)から、画像を `target/assets/` から探す。無ければ分かりやすいメッセージで失敗する。
 
 ## 6. リリース (`.github/workflows/release.yml`)
 
