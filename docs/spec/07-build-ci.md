@@ -1,0 +1,324 @@
+# 07. ビルドと CI
+
+## 1. ワークスペース
+
+```
+pettan/
+├─ Cargo.toml                # [workspace]、共通の版・プロファイル・lint
+├─ Cargo.lock                # コミットする
+├─ rust-toolchain.toml       # channel = "stable"、components = ["rustfmt", "clippy"]
+├─ rustfmt.toml              # max_width = 110
+├─ .gitignore                # /target、node_modules、streamdeck/**/bin、*.streamDeckPlugin、/dist
+├─ .gitattributes            # * text=auto eol=lf、*.png binary
+├─ CLAUDE.md
+├─ LICENSE                   # MIT
+├─ crates/
+│  ├─ pettan-core/
+│  ├─ pettan-headless/       # 開発・テスト用のヘッドレス MCP サーバー(§4)。リリースに含めない
+│  ├─ pettan-app/            # → pettan.exe
+│  └─ pettan-mcp/            # → pettan-mcp.exe
+├─ tests/e2e/                # Windows 用の結合テスト(crate 名 pettan-e2e)
+├─ streamdeck/
+├─ scripts/                  # CI から呼ぶ補助スクリプト(PowerShell / bash)
+└─ docs/
+```
+
+ルートの `Cargo.toml`:
+
+```toml
+[workspace]
+resolver = "2"
+members = ["crates/*", "tests/e2e"]
+default-members = ["crates/pettan-core", "crates/pettan-headless"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/pasta04/pettan"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2          # 依存クレートは最適化する(デバッグビルドでも画像処理が遅すぎないように)
+
+[profile.dev.package.pettan-core]
+opt-level = 2
+```
+
+- `default-members` を OS 非依存のクレートにしておくことで、Linux で素の `cargo test` がそのまま通る。
+- `pettan-core` は `#![forbid(unsafe_code)]`。
+- `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
+  (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
+- `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
+  `CARGO_CFG_WINDOWS` が設定されているときだけマニフェストを埋め込む。
+- MSVC の CRT を静的リンクする: `.cargo/config.toml` に
+
+```toml
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+```
+
+## 2. 依存クレート
+
+版は導入時点の最新安定版を使い、`Cargo.lock` で固定する。ここに無いクレートを足すときは、PR の説明に理由を書く。
+
+| クレート | 使う場所 | 用途 |
+|----------|----------|------|
+| `serde`、`serde_json` | core、app、mcp、headless | コマンドと MCP の JSON |
+| `rayon` | core | バンドの並列処理 |
+| `thiserror` | core | エラー型(任意) |
+| `base64` | core | MCP の画像 |
+| `image`(`default-features = false`、`jpeg`・`png`・`tiff`) | core(feature `image-codec`) | テストとヘッドレス用のコーデック |
+| `windows` | app、mcp、e2e | Win32 / COM。必要な feature だけ有効にする |
+| `embed-manifest` | app(build-dependencies) | マニフェストの埋め込み(`rc.exe` 不要) |
+| `criterion` | core(dev) | ベンチ |
+
+使わないもの: 非同期ランタイム(`tokio` など)、HTTP、GUI フレームワーク、ログフレームワーク。
+
+`windows` クレートの feature は、少なくとも次から始めて必要に応じて足す:
+`Win32_Foundation`、`Win32_Graphics_Direct2D`、`Win32_Graphics_Direct2D_Common`、`Win32_Graphics_DirectWrite`、
+`Win32_Graphics_Dxgi_Common`、`Win32_Graphics_Imaging`、`Win32_Graphics_Gdi`、`Win32_Graphics_Dwm`、
+`Win32_UI_WindowsAndMessaging`、`Win32_UI_HiDpi`、`Win32_UI_Input_KeyboardAndMouse`、`Win32_UI_Shell`、
+`Win32_UI_Shell_Common`、`Win32_UI_Controls`、`Win32_System_Com`、`Win32_System_Com_StructuredStorage`、
+`Win32_System_LibraryLoader`、`Win32_System_Pipes`、`Win32_System_Threading`、`Win32_System_IO`、
+`Win32_System_Memory`、`Win32_System_DataExchange`、`Win32_System_Ole`、`Win32_Storage_FileSystem`、`Win32_Security`、
+`Win32_Security_Authorization`。
+
+## 3. Linux での確認(実装者向け)
+
+実装は Linux のコンテナで行うことが多い。Windows のコードは実行できないが、**型チェックと lint は Linux で通せる**
+(この仕様を書いた時点で、`windows` クレート 0.101 と Direct2D・WIC・パイプの feature で確認済み)。
+
+```bash
+rustup target add x86_64-pc-windows-msvc
+cargo check  --target x86_64-pc-windows-msvc --workspace --all-targets
+cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+```
+
+リンクはできない(MSVC のリンカーとライブラリが無い)ので、実行ファイルの生成と実行は CI の Windows ランナーで行う。
+Linux での確認手順をまとめたスクリプト `scripts/check.sh` を置く。
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings                       # Linux(core、headless)
+cargo test --workspace                                                       # default-members のテスト
+cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
+git diff --exit-code streamdeck/src/params.generated.json
+(cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
+```
+
+(`streamdeck/` が存在しない段階では、その行を条件付きで飛ばす。)
+
+## 4. ヘッドレスサーバー (`pettan-headless`)
+
+`pettan-core` の `Session` と `McpConnection` を stdio につないだだけの MCP サーバー。コーデックは `ImageCrateCodec`。
+
+- 目的: (1) Linux で MCP の一連の流れを結合テストする。(2) 実装者(Claude)が自分でツールを呼んで動作を確かめる。
+- stdin から 1 行読む → `handle_line` → `Call` なら `execute_blocking` → 応答を stdout に 1 行書く。単一スレッドでよい。
+- 表示コマンドは `unsupported` を返す。
+- リリースには含めない。
+
+結合テスト `crates/pettan-headless/tests/mcp_flow.rs` は、合成したスキャン画像を一時フォルダに書き、
+サーバーを子プロセスとして起動して 04 §6 の流れを行う。
+
+## 5. CI (`.github/workflows/ci.yml`)
+
+```yaml
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+      - name: params.generated.json is up to date
+        run: |
+          cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
+          git diff --exit-code streamdeck/src/params.generated.json
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo test --release -p pettan-app -p pettan-mcp
+      - name: End-to-end
+        run: cargo test --release -p pettan-e2e -- --test-threads=1
+      - name: Startup benchmark
+        shell: pwsh
+        run: ./scripts/bench-startup.ps1 >> $env:GITHUB_STEP_SUMMARY
+      - name: UI snapshots
+        shell: pwsh
+        run: ./scripts/ui-snapshots.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pettan-windows-x64
+          path: |
+            target/release/pettan.exe
+            target/release/pettan-mcp.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-snapshots
+          path: dist/snapshots/
+
+  streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: streamdeck/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run validate        # streamdeck validate com.pasta04.pettan.sdPlugin
+```
+
+- まだ存在しない部分に対応するジョブ・ステップは、その部分を実装する PR で足す
+  (最初から全部を書いて失敗させない)。
+- `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `tests/assets/photo_24mp.jpg` 指定で各 10 回実行し、
+  中央値を Markdown の表で出力する。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
+- `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
+  `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
+  終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。
+- テスト用の画像は `tests/assets/` に置く。大きなファイルを避けるため、24MP の JPEG などは
+  テストの初回に合成して `target/` 以下に作る(`pettan-headless` の補助コマンド `--make-asset` で生成する)。
+
+## 6. リリース (`.github/workflows/release.yml`)
+
+`v*` 形式のタグを push すると、ビルドして GitHub リリースに添付する。
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check versions
+        shell: pwsh
+        run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
+      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo test --release -p pettan-e2e -- --test-threads=1
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          $dir = "dist/pettan-$v-windows-x64"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/pettan.exe, target/release/pettan-mcp.exe, README.md, LICENSE $dir
+          Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  build-streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run build
+      - run: npm run pack            # streamdeck pack com.pasta04.pettan.sdPlugin --output ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streamdeck
+          path: dist/*.streamDeckPlugin
+
+  release:
+    needs: [build-windows, build-streamdeck]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" dist/*
+          --repo "${{ github.repository }}"
+          --title "${{ github.ref_name }}"
+          --generate-notes
+          ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
+```
+
+- `scripts/check-version.ps1 <タグ>`: タグ(`v` を除く)が、ルート `Cargo.toml` の `workspace.package.version` と一致し、
+  `streamdeck/` があれば `manifest.json` の `Version` の先頭 3 桁および `package.json` の `version` とも一致することを確認する。
+  ハイフン付きのタグ(`v0.1.0-rc.1`)は、ハイフンより前の部分で比べ、プレリリースとして公開する。
+- Stream Deck プラグインが未実装の段階では `build-streamdeck` ジョブを置かず、`release` の `needs` からも外す。
+- 添付されるもの: `pettan-<版>-windows-x64.zip`、`com.pasta04.pettan.streamDeckPlugin`、`SHA256SUMS.txt`。
+- 外部のシークレットは使わない。コード署名はしない(SmartScreen の警告が出ることを README に書く)。
+
+リリースの手順(README に書く):
+
+```
+1. Cargo.toml と streamdeck の版を上げる PR を出してマージする
+2. git tag v0.1.0 && git push origin v0.1.0
+```
