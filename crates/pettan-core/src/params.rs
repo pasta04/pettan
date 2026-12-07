@@ -119,10 +119,18 @@ pub enum ParamValue {
     Enum(usize),
 }
 
+/// An f32 as JSON using its shortest decimal form (0.05, not 0.05000000074505806).
+pub fn f32_json(v: f32) -> Value {
+    format!("{v}")
+        .parse::<f64>()
+        .map(|x| json!(x))
+        .unwrap_or(Value::Null)
+}
+
 impl ParamValue {
     pub fn to_json(self, spec: &ParamSpec) -> Value {
         match (self, spec.kind) {
-            (ParamValue::Number(v), _) => json!(v),
+            (ParamValue::Number(v), _) => f32_json(v),
             (ParamValue::Bool(b), _) => json!(b),
             (ParamValue::Enum(i), ParamKind::Enum(values)) => json!(values[i]),
             (ParamValue::Enum(i), _) => json!(i),
@@ -328,11 +336,11 @@ pub fn table_json() -> Value {
                 let mut o = json!({
                     "name": p.name,
                     "kind": match p.kind { ParamKind::Number => "number", ParamKind::Bool => "bool", ParamKind::Enum(_) => "enum" },
-                    "min": p.min,
-                    "max": p.max,
-                    "default": p.default,
-                    "step": p.step,
-                    "display_scale": p.display_scale,
+                    "min": f32_json(p.min),
+                    "max": f32_json(p.max),
+                    "default": f32_json(p.default),
+                    "step": f32_json(p.step),
+                    "display_scale": f32_json(p.display_scale),
                     "digits": p.digits,
                 });
                 if let ParamKind::Enum(values) = p.kind {
