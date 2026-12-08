@@ -386,7 +386,9 @@ version = "0.1.0"
 name = "pettan-headless"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "pettan-core",
+ "serde_json",
 ]
 
 [[package]]

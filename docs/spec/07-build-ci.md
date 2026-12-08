@@ -236,6 +236,9 @@ jobs:
 - **テスト用の画像はリポジトリに置かず、生成する**。`pettan-headless --make-asset <種類> <出力パス>` が
   `pettan_core::synth` を使って作る。種類: `photo_24mp`(6000×4000 の JPEG)、`scan_3items`(原稿 3 枚の合成スキャン、PNG)、
   `scan_text`(傾いた文書、PNG)、`gray16`(16 bit グレーの TIFF)。`scripts/make-assets.ps1` が全種類を `target/assets/` に作る。
+  出力パスの拡張子は種類の形式に合わせる(違えばエラー)。成功したら、作った画像の説明を JSON 1 行で標準出力に書く
+  (`{kind, path, width, height, format, bit_depth, bytes, seed, items?}`。`items` は合成スキャンの各原稿の
+  `{index, kind, seed, cx, cy, width, height, angle}` で、テストが正解として使う)。既存のファイルは上書きする(開発用の道具のため)。
 - e2e テストは、実行ファイルを環境変数 `PETTAN_BIN_DIR`(既定: ワークスペースの `target/release`。
   `CARGO_MANIFEST_DIR` からの相対で求める)から、画像を `target/assets/` から探す。無ければ分かりやすいメッセージで失敗する。
 

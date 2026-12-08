@@ -46,10 +46,13 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
 - [ ] **T3-2 検出**(03 全体)
   - `detect_regions`、`estimate_skew`、`auto_trim`、`auto_adjust`、`auto_straighten`、`auto_extract`。合成画像の生成。
   - 受け入れ: 03 §6 の表の全テスト。
-- [ ] **T3-3 MCP とヘッドレスサーバー**(04 §3、§4、07 §4)
+- [x] **T3-3 MCP とヘッドレスサーバー**(04 §3、§4、07 §4)
   - `McpConnection`、ツール定義とスキーマ、`pettan-headless`(`--make-asset` を含む)。
   - 受け入れ: 04 §6 の上 3 行。実装者自身がヘッドレスサーバーを MCP クライアントとして使い、
     合成スキャン画像の切り出しを最後まで行って、プレビュー画像を目で確認する(結果の画像を PR に添付する)。
+  - 残り: `detect_regions` は T3-2 まで `unsupported` を返すため、`mcp_flow.rs` はその間、正解の回転矩形を
+    `extract_regions` に渡して流れを続ける。T3-2 の後は検出結果を使う分岐(検出の精度と `extract_regions {}`)が動く。
+    スキーマ整合テストも、検出系のコマンドは `unsupported` と成功のどちらにも対応している。
 
 ### M4: アプリ(ビューア)
 
