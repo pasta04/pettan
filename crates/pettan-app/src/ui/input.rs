@@ -45,6 +45,10 @@ pub enum Input {
         pos: Point,
         button: MouseButton,
     },
+    /// The second press of a left double click, after its `MouseDown`.
+    DoubleClick {
+        pos: Point,
+    },
     /// The pointer left the window.
     MouseLeave,
     /// The window lost the mouse capture: any drag ends.

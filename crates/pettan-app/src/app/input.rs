@@ -4,6 +4,7 @@
 //! Anything that changes the session goes through [`App::dispatch`] as a command. Panning
 //! and zooming around the cursor only change the view state, which is not a command.
 
+use super::tools::ToolState;
 use super::{App, Request};
 use crate::ui::input::{shortcut, Effect, Input, Key, Modifiers, MouseButton, Shortcut};
 use crate::ui::{theme, Layout, Painted, Part, TabHit, TabKey};
@@ -34,6 +35,8 @@ pub struct UiState {
     pub drag: Option<Drag>,
     /// Wheel movement not yet worth a whole zoom step (high-resolution wheels).
     pub wheel_rest: f64,
+    /// Toolbar hover, crop frame and tool drags (spec 05 §7.3, §8).
+    pub tools: ToolState,
 }
 
 impl App {
@@ -51,20 +54,30 @@ impl App {
                 None
             }
             Input::MouseDown { pos, button, mods } => self.mouse_down(pos, button, mods),
-            Input::MouseUp { button, .. } => {
+            Input::MouseUp { pos, button } => {
                 if matches!(self.ui.drag, Some(Drag::Pan { button: b, .. }) if b == button) {
                     self.end_drag();
                 }
+                if button == MouseButton::Left {
+                    self.tool_mouse_up(pos);
+                }
+                None
+            }
+            Input::DoubleClick { pos } => {
+                self.tool_double_click(pos);
                 None
             }
             Input::CaptureLost => {
                 self.end_drag();
+                self.tool_cancel_drag();
                 None
             }
             Input::MouseLeave => {
                 self.end_drag();
+                self.tool_cancel_drag();
                 self.ui.cursor = None;
                 self.set_hover(None);
+                self.toolbar_hover(None);
                 self.redraw = true;
                 None
             }
@@ -108,6 +121,8 @@ impl App {
             self.redraw = true;
         }
         self.set_hover(self.ui.painted.tabs.hit(pos));
+        self.toolbar_hover(Some(pos));
+        self.tool_mouse_move(pos);
         // The status bar shows the canvas pixel under the pointer.
         let cell = |p: Option<Point>| {
             self.canvas_view()
@@ -118,7 +133,7 @@ impl App {
         }
     }
 
-    fn mouse_down(&mut self, pos: Point, button: MouseButton, _mods: Modifiers) -> Option<Effect> {
+    fn mouse_down(&mut self, pos: Point, button: MouseButton, mods: Modifiers) -> Option<Effect> {
         self.ui.cursor = Some(pos);
         if button != MouseButton::Right {
             if let Some(r) = self.ui.painted.toast {
@@ -136,7 +151,13 @@ impl App {
                 if pan && self.canvas_view().is_some() {
                     self.ui.drag = Some(Drag::Pan { last: pos, button });
                     self.render.interactive = true;
+                } else if button == MouseButton::Left {
+                    self.tool_mouse_down(pos, mods);
                 }
+                None
+            }
+            Some(Part::Toolbar) => {
+                self.toolbar_click(pos, button);
                 None
             }
             _ => None,
@@ -229,6 +250,9 @@ impl App {
     fn key_down(&mut self, key: Key, mods: Modifiers) -> Option<Effect> {
         if key == Key::Space {
             self.ui.space = true;
+            return None;
+        }
+        if self.tool_key(key, mods) {
             return None;
         }
         let tabs: Vec<_> = self.session.docs.iter().map(|d| d.id).collect();

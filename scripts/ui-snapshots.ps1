@@ -13,10 +13,12 @@ $out = Join-Path $root "dist/snapshots"
 
 # Input images of each script (files in target/assets), opened from the command line.
 $inputs = @{
-    "empty"    = @()
-    "open_one" = @("scan_3items.png")
-    "open_two" = @("scan_3items.png")
-    "zoom_400" = @("scan_text.png")
+    "empty"      = @()
+    "open_one"   = @("scan_3items.png")
+    "open_two"   = @("scan_3items.png")
+    "zoom_400"   = @("scan_text.png")
+    "crop_frame" = @("scan_3items.png")
+    "regions"    = @("scan_3items.png")
 }
 
 if (-not (Test-Path $exe)) { throw "$exe がありません。先に cargo build --release -p pettan-app を実行してください" }
