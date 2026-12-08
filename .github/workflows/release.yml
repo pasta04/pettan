@@ -19,7 +19,11 @@ jobs:
       - name: Check versions
         shell: pwsh
         run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1
+      - run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: Package
         shell: pwsh
         run: |

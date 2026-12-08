@@ -6,9 +6,7 @@ use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COIN
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, GetProcessTimes};
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
-use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK, SW_RESTORE,
-};
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
 
 /// The logon name of the current user (spec 04 §1.1). Empty if it cannot be read.
 pub fn user_name() -> String {
@@ -38,20 +36,6 @@ pub fn acquire_instance(mutex_name: &str) -> Result<Instance> {
             Ok(Instance::Secondary)
         } else {
             Ok(Instance::Primary(handle))
-        }
-    }
-}
-
-/// Brings the primary instance's window to the front. Best effort: Windows may refuse to
-/// hand over the foreground. (Forwarding files over the pipe comes with T4-4, spec 05 §2.2.)
-pub fn activate_window_of_class(class: &str) {
-    // SAFETY: plain window-manager calls on a handle we just looked up.
-    unsafe {
-        if let Ok(hwnd) = FindWindowW(&HSTRING::from(class), None) {
-            if IsIconic(hwnd).as_bool() {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(hwnd);
         }
     }
 }

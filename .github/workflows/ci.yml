@@ -40,10 +40,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
-      - run: cargo test --release -p pettan-app -p pettan-mcp
-      - name: Test images
+      - name: Generate test assets
         shell: pwsh
         run: ./scripts/make-assets.ps1
+      - run: cargo test --release -p pettan-app -p pettan-mcp
+      - name: End-to-end
+        run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: Startup benchmark
         shell: pwsh
         run: ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append

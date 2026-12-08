@@ -5,9 +5,11 @@
 use crate::app::{App, Request};
 use crate::args::Args;
 use crate::bench::StartupTimes;
+use crate::ipc::{self, control::StateHub, UiMessage, UiPort};
 use crate::jobs::{JobDone, WorkerPool};
 use crate::ui::{self, theme, Layout, Scale};
 use crate::win::d2d::{Graphics, WindowTarget};
+use crate::win::pipe;
 use crate::win::sys;
 use crate::win::wic::WicCodec;
 use pettan_core::command::{Command, NewLayerKind};
@@ -17,6 +19,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::time::Instant;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
@@ -36,6 +39,8 @@ pub const WM_APP_RENDER_DONE: u32 = WM_APP + 3;
 pub const WM_APP_AFTER_FIRST_FRAME: u32 = WM_APP + 4;
 
 const TOAST_TIMER: usize = 1;
+/// A throttled control-API `state` notification is due (spec 04 §5.2).
+const STATE_TIMER: usize = 2;
 const WORKER_THREADS: usize = 2;
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 
@@ -55,7 +60,12 @@ struct Shell {
     hwnd: HWND,
     app: App,
     jobs: Receiver<JobDone>,
-    requests: Receiver<Request>,
+    requests: Receiver<UiMessage>,
+    /// The first pipe instance until the server starts after the first frame (spec 05 §2).
+    listener: Option<pipe::Listener>,
+    ui_port: UiPort,
+    pipe_server: Option<pipe::Server>,
+    hub: StateHub,
     graphics: Option<Graphics>,
     target: Option<WindowTarget>,
     scale: Scale,
@@ -135,8 +145,9 @@ fn initial_rect() -> (i32, i32, i32, i32) {
     (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
 }
 
-/// Steps 3–5 and the message loop. Returns the process exit code.
-pub fn run(args: Args) -> Result<i32> {
+/// Steps 3–5 and the message loop. Returns the process exit code. `listener` is the pipe
+/// created in step 2 (absent if that failed; the app then runs without IPC).
+pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
     // SAFETY: window class registration and creation with valid, 'static-lived strings;
     // the class name HSTRING is kept alive for the whole function.
     let hwnd = unsafe {
@@ -202,8 +213,13 @@ pub fn run(args: Args) -> Result<i32> {
         Arc::new(sys::com_init_mta),
         Arc::new(move || post(HWND(notify_hwnd as *mut _), WM_APP_JOB_DONE)),
     );
-    // T4-4 hands the sender to the pipe server; until then only the queue exists.
-    let (_requests_tx, requests): (Sender<Request>, Receiver<Request>) = mpsc::channel();
+    // Pipe connections queue messages here and wake the UI thread (spec 05 §3, §10).
+    let (requests_tx, requests): (Sender<UiMessage>, Receiver<UiMessage>) = mpsc::channel();
+    let ui_port: UiPort = Arc::new(move |m| {
+        if requests_tx.send(m).is_ok() {
+            post(HWND(notify_hwnd as *mut _), WM_APP_REQUEST);
+        }
+    });
     let bench = args.bench_startup.clone().map(|path| Bench {
         path,
         times: StartupTimes::default(),
@@ -216,6 +232,10 @@ pub fn run(args: Args) -> Result<i32> {
         app: App::new(Box::new(pool)),
         jobs,
         requests,
+        listener,
+        ui_port,
+        pipe_server: None,
+        hub: StateHub::default(),
         graphics: None,
         target: None,
         scale: window_scale(hwnd),
@@ -281,8 +301,17 @@ impl Shell {
         Layout::compute(Size::new(w as f64, h as f64), self.scale)
     }
 
-    /// Common tail of every handler: repaint, toast timer, bench completion.
+    /// Common tail of every handler: repaint, toast timer, state notifications.
     fn flush(&mut self) {
+        // Every change passes through a handler that ends here, so this is where control
+        // connections hear about it (spec 05 §4 `after_change`, 04 §5.2).
+        if let Some(wait) = ipc::publish_state(&self.app, &mut self.hub, Instant::now()) {
+            let ms = wait.as_millis().clamp(1, u32::MAX as u128) as u32;
+            // SAFETY: valid window; re-arming the same timer id restarts it.
+            unsafe {
+                SetTimer(Some(self.hwnd), STATE_TIMER, ms, None);
+            }
+        }
         if self.app.take_redraw() {
             // SAFETY: valid window; InvalidateRect only queues WM_PAINT.
             unsafe {
@@ -427,8 +456,18 @@ impl Shell {
         if self.modal_depth > 0 {
             return;
         }
-        while let Ok(req) = self.requests.try_recv() {
-            self.app.dispatch(req);
+        while let Ok(msg) = self.requests.try_recv() {
+            if ipc::handle_ui_message(&mut self.app, &mut self.hub, msg, Instant::now()) {
+                activate(self.hwnd);
+            }
+        }
+    }
+
+    /// Step 7: serve the pipe from here on.
+    fn start_pipe_server(&mut self) {
+        if let Some(listener) = self.listener.take() {
+            // Without the server the app still works; only IPC is missing.
+            self.pipe_server = pipe::Server::start(listener, Arc::clone(&self.ui_port)).ok();
         }
     }
 
@@ -451,6 +490,17 @@ impl Shell {
             };
             self.app.dispatch(Request::new(cmd, Origin::Ui));
         }
+    }
+}
+
+/// `activate: true` of the `open` role (spec 04 §1.4): restore if minimised, then front.
+fn activate(hwnd: HWND) {
+    // SAFETY: plain window-manager calls on our own window.
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 
@@ -526,8 +576,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_APP_REQUEST => with_shell(|s| s.drain_requests()).is_some(),
         WM_APP_RENDER_DONE => true, // The render thread comes with T4-3.
         WM_APP_AFTER_FIRST_FRAME => {
-            // Step 7. The pipe server comes with T4-4.
+            // Step 7.
             sys::com_init_sta();
+            with_shell(|s| s.start_pipe_server());
             // SAFETY: valid window.
             unsafe { DragAcceptFiles(hwnd, true) };
             true
@@ -547,7 +598,21 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             with_shell(|s| s.app.dismiss_toast(s.toast_timer_serial));
             true
         }
+        WM_TIMER if wparam.0 == STATE_TIMER => {
+            // SAFETY: valid window and timer id.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), STATE_TIMER);
+            }
+            // `flush` below sends the latest state.
+            true
+        }
         WM_DESTROY => {
+            // Clients get EOF before the process ends (spec 04 §1.5).
+            with_shell(|s| {
+                if let Some(mut server) = s.pipe_server.take() {
+                    server.shutdown();
+                }
+            });
             // SAFETY: ends the message loop of this thread.
             unsafe { PostQuitMessage(0) };
             true

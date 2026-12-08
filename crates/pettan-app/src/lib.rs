@@ -7,6 +7,7 @@ pub mod app;
 pub mod args;
 pub mod bench;
 pub mod instance;
+pub mod ipc;
 pub mod jobs;
 pub mod ui;
 pub mod view;
