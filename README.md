@@ -127,6 +127,14 @@ cargo run -p pettan-headless   # ヘッドレス MCP サーバー(stdio、Linux 
 
 Windows の実行ファイルは Windows(または GitHub Actions)でビルドします。手引きは [CLAUDE.md](CLAUDE.md) にあります。
 
+### リリース
+
+1. `Cargo.toml`(`workspace.package.version`)と `streamdeck/` の版(`package.json`、`manifest.json`)を上げる PR を出してマージします。
+2. GitHub の Actions → **Release** → **Run workflow** で、版(semver。`v` は付けない。例: `0.1.0`、`0.2.0-rc.1`)と
+   ブランチ(既定は `main`)を指定して起動します。ビルドとテストが通ると、そのブランチの先頭のコミットにタグ `v<版>` を作り、
+   リリースに exe の zip、Stream Deck プラグイン、`SHA256SUMS.txt` を添付します。ハイフン付きの版はプレリリースになります。
+3. タグを push しても同じようにリリースされます(`git tag v0.1.0 && git push origin v0.1.0`)。
+
 ## ライセンス
 
 [LICENSE](LICENSE) を参照してください。

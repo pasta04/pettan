@@ -32,6 +32,8 @@ jobs:
         run: |
           cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
           git diff --exit-code streamdeck/src/params.generated.json
+      - name: Release script
+        run: ./.github/scripts/test-resolve-release.sh
 
   windows:
     runs-on: windows-latest
