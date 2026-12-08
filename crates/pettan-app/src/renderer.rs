@@ -341,6 +341,12 @@ mod tests {
             }
         }
         assert_eq!(last_gen5, vec![(0.5, false), (1.0, true)]);
+        // The thread sends a result and then notifies, so the last notification can
+        // trail the result we just received.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while notes.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
         assert!(notes.load(Ordering::SeqCst) >= 2);
     }
 
