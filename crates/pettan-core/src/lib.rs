@@ -5,8 +5,10 @@
 pub mod codec;
 pub mod error;
 pub mod geom;
+pub mod history;
 pub mod image;
 pub mod model;
+pub mod ops;
 pub mod params;
 pub mod render;
 #[cfg(feature = "synth")]

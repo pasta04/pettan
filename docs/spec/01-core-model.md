@@ -323,16 +323,18 @@ pub struct History {
     undo: Vec<Entry>,       // 古い順
     redo: Vec<Entry>,
     last_coalesce: Option<(CoalesceKey, Instant)>,
-    gesture: Option<CoalesceKey>,
+    gesture: Option<Gesture>,
 }
 struct Entry { state: DocState, label: &'static str }
+struct Gesture { origin: Origin, pushed: bool }   // pushed: ジェスチャー開始前の状態を積んだか
 ```
 
 - `DocState` を変える操作の直前の状態を `undo` に積み、`redo` を空にする。上限は 200 件(超えたら古い順に捨てる)。
 - 変更前後の `DocState` が等しい場合は積まない(`revision` も進めない)。
 - **まとめ(コアレス)**: 連続する小さな変更を 1 件にまとめる。
-  - キーは `CoalesceKey { layer: LayerId, param: ParamKey }`(`ParamKey` は調整パラメータ名、または `Angle`、`LayerTransform`)。
-  - 直前の変更と同じキーで、かつ 800 ms 以内なら、新しいエントリを積まずに状態だけ更新する。
+  - キーは `CoalesceKey { layer: LayerId, param: ParamKey }`(`ParamKey` は調整パラメータ名 `Adjust(name)`、または `Angle`、`LayerTransform`、`Opacity`)。
+  - 直前の変更と同じキーで、かつ 800 ms 以内なら、新しいエントリを積まずに状態だけ更新する(時刻は直前の変更で更新するので、
+    800 ms 以内の間隔で続く限りまとまり続ける)。`record` は時刻を引数で受け取り、テストで差し替えられるようにする。
   - UI のドラッグは `begin_gesture` 〜 `end_gesture` コマンド(§9.5)で囲み、その間は同じドキュメントへの変更を
     キーや時間に関係なく 1 件にまとめる。ジェスチャー中に**別の入口**(`origin` が違う)から同じドキュメントを変更する
     コマンドが来たら、その前にジェスチャーを終了扱いにする(以降のドラッグの変更は新しい 1 件になる)。

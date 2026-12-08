@@ -203,26 +203,22 @@ fn rotation_accuracy_on_smooth_texture() {
     }
 }
 
-/// `rotate(θ, expand)` from spec 01 §5, kept here until `ops` exists.
+/// `ops::rotate(θ, expand)`, with the canvas grown by one pixel where needed so the size keeps the
+/// source's parity: the centre then stays on the pixel grid and the comparison needs no resampling.
 fn rotate_expand(f: &Frame, theta: f64) -> Frame {
-    let (s, c) = crate::geom::sin_cos_deg(theta);
-    let (s, c) = (s.abs(), c.abs());
-    let (w, h) = (f.size.width, f.size.height);
-    let mut nw = (w * c + h * s).round();
-    let mut nh = (w * s + h * c).round();
-    // Keep the parity of the original so the centre stays on the pixel grid in this test.
-    if (nw - w) % 2.0 != 0.0 {
-        nw += 1.0;
+    let img = Image::new(1, 1, PixelFormat::Gray8, vec![0]).unwrap();
+    let mut s = DocState::from_image(Arc::new(img), 1);
+    s.frame = *f;
+    let mut r = crate::ops::rotate(&s, theta, crate::ops::RotateMode::Expand)
+        .unwrap()
+        .frame;
+    if (r.size.width - f.size.width) % 2.0 != 0.0 {
+        r.size.width += 1.0;
     }
-    if (nh - h) % 2.0 != 0.0 {
-        nh += 1.0;
+    if (r.size.height - f.size.height) % 2.0 != 0.0 {
+        r.size.height += 1.0;
     }
-    Frame {
-        center: f.center,
-        size: Size::new(nw, nh),
-        angle: f.angle - f.sigma() * theta,
-        flip_h: f.flip_h,
-    }
+    r
 }
 
 #[test]
