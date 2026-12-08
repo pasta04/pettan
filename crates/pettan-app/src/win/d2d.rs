@@ -147,8 +147,20 @@ fn target_properties() -> D2D1_RENDER_TARGET_PROPERTIES {
     }
 }
 
-/// Identifies a render result: (document, generation, final stage).
-type ImageKey = (u32, u64, bool);
+/// Identifies a render result: (document, generation, final stage, overview).
+type ImageKey = (u32, u64, bool, bool);
+
+/// The render results a frame draws (spec 05 §6.2): the latest one (`draw_canvas_bitmap`)
+/// and the underlay of the whole canvas (`draw_canvas_underlay`).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CanvasImages<'a> {
+    pub shown: Option<&'a RenderedView>,
+    pub underlay: Option<&'a RenderedView>,
+}
+
+fn image_key(v: &RenderedView) -> ImageKey {
+    (v.doc, v.generation, v.final_stage, v.overview)
+}
 
 /// A render target with its device-dependent resources. Each target gets its own (spec
 /// 05 §6.2: the `--ui-snapshot` target cannot share the window's).
@@ -157,6 +169,8 @@ struct Surface {
     brush: ID2D1SolidColorBrush,
     /// The uploaded render result.
     canvas: Option<(ImageKey, ID2D1Bitmap)>,
+    /// The uploaded underlay.
+    underlay: Option<(ImageKey, ID2D1Bitmap)>,
 }
 
 impl Surface {
@@ -170,21 +184,36 @@ impl Surface {
                 target,
                 brush,
                 canvas: None,
+                underlay: None,
             })
         }
     }
 
-    /// Uploads `image` unless it is the bitmap already held.
-    fn upload(&mut self, image: Option<&RenderedView>) -> Result<()> {
-        let Some(v) = image else {
-            self.canvas = None;
-            return Ok(());
-        };
-        let key = (v.doc, v.generation, v.final_stage);
-        if self.canvas.as_ref().is_some_and(|(k, _)| *k == key) {
-            return Ok(());
+    /// Uploads the images unless they are the bitmaps already held. A failed upload (e.g. out
+    /// of memory) only leaves that bitmap out of this frame.
+    fn upload(&mut self, images: CanvasImages<'_>) {
+        let canvas = self.canvas.take();
+        self.canvas = images.shown.and_then(|v| self.reuse_or_create(v, [&canvas]));
+        let underlay = self.underlay.take();
+        // A final stage covering the whole canvas is often the underlay as well.
+        self.underlay = images
+            .underlay
+            .and_then(|v| self.reuse_or_create(v, [&underlay, &self.canvas]));
+    }
+
+    fn reuse_or_create<const N: usize>(
+        &self,
+        v: &RenderedView,
+        held: [&Option<(ImageKey, ID2D1Bitmap)>; N],
+    ) -> Option<(ImageKey, ID2D1Bitmap)> {
+        let key = image_key(v);
+        if let Some(found) = held.into_iter().flatten().find(|(k, _)| *k == key) {
+            return Some(found.clone());
         }
-        self.canvas = None;
+        self.create_bitmap(v).ok().map(|b| (key, b))
+    }
+
+    fn create_bitmap(&self, v: &RenderedView) -> Result<ID2D1Bitmap> {
         let props = D2D1_BITMAP_PROPERTIES {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -195,7 +224,7 @@ impl Surface {
         };
         // SAFETY: the buffer holds `height` rows of `width * 4` bytes and outlives the call,
         // which copies it.
-        let bitmap = unsafe {
+        unsafe {
             self.target.CreateBitmap(
                 D2D_SIZE_U {
                     width: v.width,
@@ -204,10 +233,8 @@ impl Surface {
                 Some(v.pixels.as_ptr() as *const _),
                 v.width * 4,
                 &props,
-            )?
-        };
-        self.canvas = Some((key, bitmap));
-        Ok(())
+            )
+        }
     }
 
     /// Draws one frame with `f`. Returns `Ok(false)` when the target was lost and must be
@@ -215,11 +242,10 @@ impl Surface {
     fn draw(
         &mut self,
         g: &mut Graphics,
-        image: Option<&RenderedView>,
+        images: CanvasImages<'_>,
         f: impl FnOnce(&mut dyn Painter),
     ) -> Result<bool> {
-        // A failed upload (e.g. out of memory) only leaves the canvas empty for this frame.
-        let _ = self.upload(image);
+        self.upload(images);
         // SAFETY: BeginDraw/EndDraw are paired; the painter does not outlive this call.
         unsafe {
             self.target.BeginDraw();
@@ -229,6 +255,7 @@ impl Surface {
                     target: &self.target,
                     brush: &self.brush,
                     canvas: self.canvas.as_ref().map(|(_, b)| b),
+                    underlay: self.underlay.as_ref().map(|(_, b)| b),
                     graphics: g,
                 };
                 f(&mut p);
@@ -399,15 +426,16 @@ impl WindowTarget {
         bind_back_buffer(&self.dc, swap)
     }
 
-    /// Draws one frame with `f` and presents it; `image` is what `draw_canvas_bitmap`
-    /// shows. Returns `Ok(false)` when the device was lost and must be recreated.
+    /// Draws one frame with `f` and presents it; `images` are what `draw_canvas_bitmap` and
+    /// `draw_canvas_underlay` show. Returns `Ok(false)` when the device was lost and must be
+    /// recreated.
     pub fn draw(
         &mut self,
         g: &mut Graphics,
-        image: Option<&RenderedView>,
+        images: CanvasImages<'_>,
         f: impl FnOnce(&mut dyn Painter),
     ) -> Result<bool> {
-        if !self.surface.draw(g, image, f)? {
+        if !self.surface.draw(g, images, f)? {
             return Ok(false);
         }
         let Some(swap) = &self.swap else {
@@ -447,7 +475,7 @@ pub fn snapshot_png(
     g: &mut Graphics,
     width: u32,
     height: u32,
-    image: Option<&RenderedView>,
+    images: CanvasImages<'_>,
     f: impl FnOnce(&mut dyn Painter),
     path: &Path,
 ) -> std::result::Result<(), String> {
@@ -467,7 +495,7 @@ pub fn snapshot_png(
             .map_err(|e| fail("スナップショット用の描画先を作れませんでした", e))?;
         let mut surface = Surface::new(target).map_err(|e| fail("描画の準備に失敗しました", e))?;
         let drawn = surface
-            .draw(g, image, f)
+            .draw(g, images, f)
             .map_err(|e| fail("スナップショットの描画に失敗しました", e))?;
         if !drawn {
             return Err("スナップショットの描画先が失われました".into());
@@ -550,6 +578,7 @@ pub struct D2dPainter<'a> {
     target: &'a ID2D1RenderTarget,
     brush: &'a ID2D1SolidColorBrush,
     canvas: Option<&'a ID2D1Bitmap>,
+    underlay: Option<&'a ID2D1Bitmap>,
     graphics: &'a mut Graphics,
 }
 
@@ -699,17 +728,23 @@ impl Painter for D2dPainter<'_> {
         unsafe { self.target.PopAxisAlignedClip() }
     }
 
+    fn draw_canvas_underlay(&mut self, dest: Rect, nearest: bool) {
+        let Some(bitmap) = self.underlay else { return };
+        draw_bitmap(self.target, bitmap, dest, 1.0, nearest);
+    }
+
     fn draw_canvas_bitmap(&mut self, dest: Rect, opacity: f64, nearest: bool) {
         let Some(bitmap) = self.canvas else { return };
-        let mode = if nearest {
-            D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-        } else {
-            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
-        };
-        // SAFETY: as above.
-        unsafe {
-            self.target
-                .DrawBitmap(bitmap, Some(&rect_f(dest)), opacity as f32, mode, None)
-        }
+        draw_bitmap(self.target, bitmap, dest, opacity, nearest);
     }
+}
+
+fn draw_bitmap(target: &ID2D1RenderTarget, bitmap: &ID2D1Bitmap, dest: Rect, opacity: f64, nearest: bool) {
+    let mode = if nearest {
+        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+    } else {
+        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+    };
+    // SAFETY: a live bitmap of this target, drawn between BeginDraw and EndDraw.
+    unsafe { target.DrawBitmap(bitmap, Some(&rect_f(dest)), opacity as f32, mode, None) }
 }

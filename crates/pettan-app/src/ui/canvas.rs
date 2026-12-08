@@ -1,4 +1,4 @@
-//! The canvas: checkerboard and the latest render result (spec 05 §6.2). Pure.
+//! The canvas: checkerboard, the underlay and the latest render result (spec 05 §6.2). Pure.
 
 use super::{theme, Painter, Scale};
 use crate::view::CanvasView;
@@ -11,6 +11,9 @@ pub struct CanvasModel {
     /// Where the latest render result goes, in window pixels: the canvas area it covers
     /// under the current view. `None` until a result for this document arrives.
     pub bitmap: Option<Rect>,
+    /// Where the underlay (a render of the whole canvas) goes, in window pixels. It shows only
+    /// where `bitmap` does not reach, so the background never shows inside the canvas.
+    pub underlay: Option<Rect>,
     /// The area around the canvas is shown too (crop and straighten tools, spec 05 §6.3):
     /// the checkerboard fills the whole viewport and the bitmap is not clipped to the canvas.
     pub outside: bool,
@@ -48,6 +51,24 @@ pub fn checker_cells(area: Rect, ox: f64, oy: f64, cell: f64) -> Vec<Rect> {
     out
 }
 
+/// `a` without `b`, as up to 4 rectangles: the bands above and below `b`, then the parts left
+/// and right of it.
+pub fn rect_minus(a: Rect, b: Rect) -> Vec<Rect> {
+    let Some(i) = a.intersect(&b) else {
+        return vec![a];
+    };
+    let parts = [
+        Rect::new(a.x, a.y, a.width, i.y - a.y),
+        Rect::new(a.x, i.bottom(), a.width, a.bottom() - i.bottom()),
+        Rect::new(a.x, i.y, i.x - a.x, i.height),
+        Rect::new(i.right(), i.y, a.right() - i.right(), i.height),
+    ];
+    parts
+        .into_iter()
+        .filter(|r| r.width > 0.0 && r.height > 0.0)
+        .collect()
+}
+
 /// Draws the canvas of the active document inside its viewport.
 pub fn paint_canvas(p: &mut dyn Painter, m: &CanvasModel, scale: Scale) {
     let vp = m.view.viewport;
@@ -64,6 +85,21 @@ pub fn paint_canvas(p: &mut dyn Painter, m: &CanvasModel, scale: Scale) {
     let o = m.view.origin();
     for r in checker_cells(area, o.x, o.y, scale.px(theme::CHECKER_CELL).max(1.0)) {
         p.fill_rect(r, theme::CHECKER_LIGHT);
+    }
+    if let Some(under) = m.underlay {
+        // Only around the latest result: where it reaches, its transparent pixels must show
+        // the checkerboard, not the underlay. The underlay covers the canvas only.
+        if let Some(canvas) = m.view.canvas_on_screen().intersect(&area) {
+            let pieces = match m.bitmap {
+                Some(b) => rect_minus(canvas, b),
+                None => vec![canvas],
+            };
+            for r in pieces {
+                p.push_clip(r);
+                p.draw_canvas_underlay(under, m.nearest());
+                p.pop_clip();
+            }
+        }
     }
     if let Some(dest) = m.bitmap {
         // Outside the crop and straighten tools only the canvas is shown, even while the
@@ -82,6 +118,27 @@ pub fn paint_canvas(p: &mut dyn Painter, m: &CanvasModel, scale: Scale) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rect_minus_leaves_the_frame_around_the_hole() {
+        let a = Rect::new(0.0, 0.0, 100.0, 80.0);
+        assert_eq!(rect_minus(a, Rect::new(200.0, 0.0, 10.0, 10.0)), vec![a]);
+        assert!(rect_minus(a, Rect::new(-1.0, -1.0, 102.0, 82.0)).is_empty());
+        assert_eq!(
+            rect_minus(a, Rect::new(20.0, 10.0, 50.0, 40.0)),
+            vec![
+                Rect::new(0.0, 0.0, 100.0, 10.0),
+                Rect::new(0.0, 50.0, 100.0, 30.0),
+                Rect::new(0.0, 10.0, 20.0, 40.0),
+                Rect::new(70.0, 10.0, 30.0, 40.0),
+            ]
+        );
+        // Sticking out on the left: no left part.
+        assert_eq!(
+            rect_minus(a, Rect::new(-10.0, 0.0, 50.0, 80.0)),
+            vec![Rect::new(40.0, 0.0, 60.0, 80.0)]
+        );
+    }
 
     #[test]
     fn checkerboard_alternates_and_is_clipped() {

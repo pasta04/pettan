@@ -80,12 +80,14 @@ impl App {
             doc: NO_DOC,
             // A generation of its own, so the display never mistakes it for a render result.
             generation: self.render.next_generation(),
+            revision: 0,
             region: Rect::new(0.0, 0.0, canvas.width, canvas.height),
             scale: image.width as f64 / canvas.width,
             width: image.width,
             height: image.height,
             pixels: image.pixels,
             final_stage: false,
+            overview: false,
         };
         self.preview = Some(ShownPreview {
             job,
@@ -138,12 +140,14 @@ impl App {
         let promoted = RenderedView {
             doc: id,
             generation: self.render.next_generation(),
+            revision: 0,
             region: v.region,
             scale: v.scale,
             width: v.width,
             height: v.height,
             pixels: v.pixels.clone(),
             final_stage: false,
+            overview: false,
         };
         self.render.show_placeholder(Arc::new(promoted));
     }

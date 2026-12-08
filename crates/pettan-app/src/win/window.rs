@@ -574,10 +574,15 @@ impl Shell {
         let target = self.target.as_mut().expect("just created");
         let kind = target.kind;
         let image = self.app.shown_image().cloned();
+        let underlay = self.app.underlay_image().cloned();
+        let images = d2d::CanvasImages {
+            shown: image.as_deref(),
+            underlay: underlay.as_deref(),
+        };
         let mut painted = None;
         let started = Instant::now();
         let drawn = target
-            .draw(g, image.as_deref(), |p| {
+            .draw(g, images, |p| {
                 painted = Some(ui::paint_frame(p, &layout, scale, &model));
             })
             .map_err(|e| format!("描画に失敗しました: {}", e.message()))?;
@@ -798,13 +803,17 @@ impl Shell {
         let model = self.app.frame_model();
         let scale = self.scale;
         let image = self.app.shown_image().cloned();
+        let underlay = self.app.underlay_image().cloned();
         let g = self.graphics.as_mut().ok_or("Direct2D が初期化されていません")?;
         let (w, h) = self.client;
         d2d::snapshot_png(
             g,
             w,
             h,
-            image.as_deref(),
+            d2d::CanvasImages {
+                shown: image.as_deref(),
+                underlay: underlay.as_deref(),
+            },
             |p| {
                 ui::paint_frame(p, &layout, scale, &model);
             },

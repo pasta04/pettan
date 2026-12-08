@@ -230,6 +230,7 @@ mod tests {
         fn push_clip(&mut self, _: pettan_core::geom::Rect) {}
         fn pop_clip(&mut self) {}
         fn draw_canvas_bitmap(&mut self, _: pettan_core::geom::Rect, _: f64, _: bool) {}
+        fn draw_canvas_underlay(&mut self, _: pettan_core::geom::Rect, _: bool) {}
     }
 
     #[test]

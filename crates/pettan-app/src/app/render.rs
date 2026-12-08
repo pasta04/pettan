@@ -1,12 +1,12 @@
 //! Render requests, render results and what the frame shows (spec 05 §6, §7).
 
 use super::App;
-use crate::renderer::{RenderResult, RenderedView, ViewRender};
+use crate::renderer::{overview_scale, RenderResult, RenderedView, ViewRender};
 use crate::ui::{CanvasModel, FrameModel, ImageInfo, Layout, Scale, TabItem, TabKey};
 use crate::view::CanvasView;
 use pettan_core::command::Tool;
 use pettan_core::geom::{Point, Rect, Size};
-use pettan_core::model::{DocId, DocState, LayerKind};
+use pettan_core::model::{DocId, DocState, Frame, LayerKind};
 use std::sync::Arc;
 
 /// Everything a render depends on; a new request is sent only when this changes.
@@ -19,6 +19,17 @@ struct RenderKey {
     adjustments: bool,
 }
 
+/// A render of the whole canvas, drawn where the latest result does not reach (spec 05 §6.2):
+/// right after zooming out or panning, the canvas shows these pixels instead of the background.
+#[derive(Debug, Clone)]
+struct Underlay {
+    view: Arc<RenderedView>,
+    /// The frame it was rendered for: canvas coordinates mean the same only within one frame.
+    frame: Frame,
+    revision: u64,
+    adjustments: bool,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct RenderState {
     generation: u64,
@@ -27,6 +38,7 @@ pub(super) struct RenderState {
     settled: bool,
     /// The latest accepted result: what the canvas shows.
     shown: Option<Arc<RenderedView>>,
+    underlay: Option<Underlay>,
     /// The user is panning or zooming with the mouse (coarse stage at `scale / 4`).
     pub(super) interactive: bool,
 }
@@ -80,6 +92,11 @@ fn outside_region(cv: &CanvasView, content: Rect) -> Option<Rect> {
     let x1 = b.x.min(content.right()).ceil();
     let y1 = b.y.min(content.bottom()).ceil();
     (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// `region` (canvas pixels) includes the whole `size` canvas.
+fn covers_canvas(region: Rect, size: Size) -> bool {
+    region.x <= 0.0 && region.y <= 0.0 && region.right() >= size.width && region.bottom() >= size.height
 }
 
 impl App {
@@ -147,23 +164,41 @@ impl App {
         if self.render.key == Some(key) {
             return;
         }
+        // An overview of the whole canvas, unless the underlay is up to date or this request
+        // covers the whole canvas anyway (then its final stage becomes the underlay).
+        let size = doc.state.frame.size;
+        let fresh = self.render.underlay.as_ref().is_some_and(|u| {
+            u.view.doc == id && u.revision == key.revision && u.adjustments == key.adjustments
+        });
+        let overview =
+            (!fresh && !covers_canvas(region, size)).then(|| overview_scale(size.width, size.height));
         self.render.key = Some(key);
         self.render.generation += 1;
         self.render.settled = false;
         self.renderer.request(ViewRender {
             doc: id,
             generation: self.render.generation,
+            revision: doc.revision,
             state: doc.state.clone(),
             region,
             scale: key.scale,
             adjustments: key.adjustments,
             interactive: self.render.interactive,
+            overview,
         });
     }
 
     /// A result from the render thread (`WM_APP_RENDER_DONE`). Results of older requests are
     /// dropped (spec 05 §6.1).
     pub fn render_done(&mut self, result: RenderResult) {
+        // An overview stays useful while its document revision is current, even when newer
+        // requests have been sent since (panning does not change it).
+        if let RenderResult::Image(v) = &result {
+            if v.overview {
+                self.keep_underlay(v);
+                return;
+            }
+        }
         if result.generation() != self.render.generation || self.render.key.is_none() {
             return;
         }
@@ -171,6 +206,10 @@ impl App {
             RenderResult::Image(v) => {
                 if v.final_stage {
                     self.render.settled = true;
+                    let size = self.session.doc(v.doc).map(|d| d.state.frame.size);
+                    if size.is_some_and(|s| covers_canvas(v.region, s)) {
+                        self.keep_underlay(&v);
+                    }
                 }
                 self.render.shown = Some(v);
             }
@@ -180,6 +219,41 @@ impl App {
             }
         }
         self.redraw = true;
+    }
+
+    /// Keeps `v`, a render of the whole canvas, as the underlay if it shows the document as
+    /// it is now.
+    fn keep_underlay(&mut self, v: &Arc<RenderedView>) {
+        let Some(key) = self
+            .render
+            .key
+            .filter(|k| k.doc == v.doc && k.revision == v.revision)
+        else {
+            return;
+        };
+        let Some(doc) = self.session.doc(v.doc) else {
+            return;
+        };
+        self.render.underlay = Some(Underlay {
+            view: Arc::clone(v),
+            frame: doc.state.frame,
+            revision: v.revision,
+            adjustments: key.adjustments,
+        });
+        self.redraw = true;
+    }
+
+    /// The underlay of the active document, while its canvas is the one it was rendered for
+    /// (spec 05 §6.2). It may show an older revision for a moment (an adjustment being
+    /// dragged), which is still closer than the background.
+    pub fn underlay_image(&self) -> Option<&Arc<RenderedView>> {
+        if self.preview_shown() {
+            return None;
+        }
+        let id = self.session.active?;
+        let frame = self.session.doc(id)?.state.frame;
+        let u = self.render.underlay.as_ref()?;
+        (u.view.doc == id && u.frame == frame).then_some(&u.view)
     }
 
     /// No render request is waiting for its final result (`--ui-snapshot`, spec 05 §12).
@@ -259,11 +333,13 @@ impl App {
             Some((cv, v)) => Some(CanvasModel {
                 view: cv,
                 bitmap: Some(cv.rect_to_screen(v.region)),
+                underlay: None,
                 outside: false,
             }),
             None => view.map(|(_, cv)| CanvasModel {
                 view: cv,
                 bitmap: self.shown_image().map(|v| cv.rect_to_screen(v.region)),
+                underlay: self.underlay_image().map(|v| cv.rect_to_screen(v.region)),
                 outside: self.shows_outside(),
             }),
         };

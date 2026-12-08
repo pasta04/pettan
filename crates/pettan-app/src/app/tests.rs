@@ -337,6 +337,7 @@ impl Painter for Measure {
     fn push_clip(&mut self, _: Rect) {}
     fn pop_clip(&mut self) {}
     fn draw_canvas_bitmap(&mut self, _: Rect, _: f64, _: bool) {}
+    fn draw_canvas_underlay(&mut self, _: Rect, _: bool) {}
 }
 
 /// Paints a frame, as the window does before input is hit-tested.
@@ -403,6 +404,74 @@ fn zooming_in_renders_only_the_visible_part() {
     assert!((r.center().x - 500.0).abs() <= 1.0 && (r.center().y - 400.0).abs() <= 1.0);
     h.app.render_done(rendered(&reqs[0], true));
     assert!(h.app.frame_model().canvas.unwrap().nearest());
+}
+
+fn overview(r: &ViewRender) -> RenderResult {
+    let v = crate::renderer::render_overview(r, &AtomicBool::new(false))
+        .expect("an overview was asked for")
+        .unwrap();
+    RenderResult::Image(Arc::new(v))
+}
+
+#[test]
+fn an_underlay_of_the_whole_canvas_fills_in_after_zooming_out() {
+    // Issue #22: zooming out from 400% showed the background until the new result came.
+    let (mut h, renders) = windowed("render-underlay");
+    let id = h.open("u.png", 1000, 800);
+    let reqs = renders.take();
+    assert_eq!(reqs[0].overview, None, "the fitted view covers the canvas");
+    h.app.render_done(rendered(&reqs[0], true));
+    let canvas = |h: &Harness| h.app.frame_model().canvas.unwrap();
+    assert_eq!(canvas(&h).underlay, Some(canvas(&h).view.canvas_on_screen()));
+
+    // Zoomed in: the underlay from the fitted view is still current, so none is asked for.
+    h.send(json!({"type": "set_zoom", "value": 4}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs[0].overview, None);
+    h.app.render_done(rendered(&reqs[0], true));
+
+    // An edit makes it stale: the next request asks for an overview after its final stage.
+    h.send(
+        json!({"type": "set_adjustments", "values": {"contrast": 30}}),
+        Origin::Ui,
+    );
+    let reqs = renders.take();
+    let r = reqs.last().unwrap();
+    let scale = r.overview.expect("an overview");
+    assert_eq!(scale, 1.0, "800,000 pixels need no reduction");
+    h.app.render_done(rendered(r, true));
+    // Meanwhile an older revision's underlay still shows (same frame).
+    assert!(canvas(&h).underlay.is_some());
+    h.app.render_done(overview(r));
+    assert!(h.app.underlay_image().unwrap().revision == h.app.session.doc(id).unwrap().revision);
+
+    // Zoom out: the result covers the middle only; the underlay covers the canvas.
+    h.send(json!({"type": "set_zoom", "value": 1}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs[0].overview, None, "the underlay is current");
+    let c = canvas(&h);
+    assert_eq!(c.underlay, Some(c.view.canvas_on_screen()));
+    assert!(c.bitmap.unwrap().width < c.view.canvas_on_screen().width);
+
+    // An overview for an older revision is dropped.
+    h.send(
+        json!({"type": "set_adjustments", "values": {"contrast": 10}}),
+        Origin::Ui,
+    );
+    let mut stale = renders.take().pop().unwrap();
+    // At 100% the request covers the canvas and needs no overview; make one anyway.
+    stale.overview = Some(1.0);
+    h.send(
+        json!({"type": "set_adjustments", "values": {"contrast": 20}}),
+        Origin::Ui,
+    );
+    let before = h.app.underlay_image().unwrap().revision;
+    h.app.render_done(overview(&stale));
+    assert_eq!(h.app.underlay_image().unwrap().revision, before);
+
+    // A new frame (rotation) changes what canvas coordinates mean: no underlay until a new one.
+    h.send(json!({"type": "rotate_90", "direction": "cw"}), Origin::Ui);
+    assert!(canvas(&h).underlay.is_none());
 }
 
 #[test]

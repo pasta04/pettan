@@ -638,6 +638,7 @@ impl Painter for Rec {
         self.clips -= 1;
     }
     fn draw_canvas_bitmap(&mut self, _: Rect, _: f64, _: bool) {}
+    fn draw_canvas_underlay(&mut self, _: Rect, _: bool) {}
 }
 
 #[test]
