@@ -111,6 +111,7 @@ pub struct DocState {                   // アンドゥの対象になる部分
     pub frame: Frame,
     pub layers: Vec<Layer>,             // 下から上の順。画像レイヤーを必ず 1 枚以上含む
     pub selected_layer: LayerId,
+    pub crop_bound: Option<RotRect>,    // 切り抜きの枠(ベース空間)。§5。開いた直後と reset_frame の後は None
 }
 
 #[derive(Clone, PartialEq)]
@@ -197,8 +198,8 @@ q = (w/2 + tx, h/2 + ty) + R(rotation) · diag(scale_x, scale_y) · ((x, y) − 
 | `rotate_90(180)` | `rotate(180, expand)` |
 | `flip(horizontal)` | `flip_h` を反転 |
 | `flip(vertical)` | `flip_h` を反転し、`angle' = f.angle + 180` |
-| `crop(r: RotRect)` | `center' = f.map(r.cx, r.cy)`、`size' = (round(r.width), round(r.height))`、`angle' = f.angle + σ·r.angle` |
-| `reset_frame()` | 最下層の画像レイヤー(`w × h`、変形 `t`)の外形に合わせる: `center = (w/2 + t.tx, h/2 + t.ty)`、`size = (round(w·\|t.scale_x\|), round(h·\|t.scale_y\|))`、`angle = t.rotation`、`flip_h = false` |
+| `crop(r: RotRect)` | `center' = f.map(r.cx, r.cy)`、`size' = (round(r.width), round(r.height))`、`angle' = f.angle + σ·r.angle`。`crop_bound` を新しいフレームの矩形(ベース空間)にする |
+| `reset_frame()` | 元の画像の外形 `E`(下記)に合わせる: `center = (E.cx, E.cy)`、`size = (round(E.width), round(E.height))`、`angle = E.angle`、`flip_h = false`。`crop_bound = None` |
 | `reset_angle()` | `rotate(−fine_angle, keep)`(下記) |
 
 `θ` は「画像を画面上で時計回りに `θ` 度回す」という意味。`angle'` は `(-180, 180]` に正規化する。
@@ -210,22 +211,35 @@ q = (w/2 + tx, h/2 + ty) + R(rotation) · diag(scale_x, scale_y) · ((x, y) − 
 |------|--------|
 | `keep` | 変えない |
 | `expand` | `(w·c + h·n, w·n + h·c)` を四捨五入。回転後の全体が収まる |
-| `crop` | 回転後の画像に内接する最大面積の軸平行矩形(下の手順)。余白が出ない |
+| `crop` | 回転後のフレームの向きで、元の画像の外形 `E` と切り抜きの枠 `crop_bound` の**両方**に収まる最大面積の矩形(下の手順)。余白が出ない |
 
-`crop` の大きさ:
+**元の画像の外形** `E`(`RotRect`、ベース空間): 最下層の画像レイヤー(画素 `w × h`、変形 `t`)が置かれている範囲。
+`E = { cx: w/2 + t.tx, cy: h/2 + t.ty, width: w·|t.scale_x|, height: h·|t.scale_y|, angle: t.rotation }`。
+`reset_frame` が戻す範囲と同じ(ただし大きさを丸めない)。上のレイヤーは考えない(最下層が背景なので、その中なら余白が出ない)。
+`ops::original_extent(&DocState) -> RotRect` で求める。
+
+**切り抜きの枠** `crop_bound`: 最後の `crop`(`extract_regions`、`auto_trim`、切り抜きツールを含む)で作ったフレームの矩形。
+`rotate`、`flip`、レイヤーの操作では変えない。`reset_frame` で `None` に戻す。利用者が切り抜いた範囲を、水平化で広げないためにある。
+
+`crop` の大きさ(`ops::straighten_size`): 中心は現在のフレームの中心 `p = f.center` のまま変えない。新しい角度 `angle'` の矩形の
+半分の幅・高さを `(u, v)` とし、制約する矩形 `K`(`E` と、あれば `crop_bound`)ごとに次の 2 つの制約を置く。
 
 ```
-long = max(w, h); short = min(w, h)
-if short <= 2·n·c·long  or  |n − c| < 1e-10:
-    x = short / 2
-    (wr, hr) = if w >= h { (x / n, x / c) } else { (x / c, x / n) }
-else:
-    d = c² − n²
-    (wr, hr) = ((w·c − h·n) / d, (h·c − w·n) / d)
-大きさ = (floor(wr), floor(hr))、それぞれ 1 以上
+φ = angle' − K.angle;  c = |cos φ|;  n = |sin φ|
+(dx, dy) = R(−K.angle) · (p − (K.cx, K.cy))          # 中心のずれを K の軸で測る
+u·c + v·n <= K.width/2  − |dx|
+u·n + v·c <= K.height/2 − |dy|
 ```
 
-`n = 0` のときは `(w, h)` をそのまま返す。
+この制約(すべて `a·u + b·v <= r` の形、`a, b >= 0`)の下で `u·v` を最大にする。最適解は、ある 1 本の制約の上で
+`u = r/(2a)`、`v = r/(2b)` となる点か、2 本の制約の交点のどちらかなので、それらの候補のうち全制約を満たして `u·v` が最大のものを取る。
+大きさは `(floor(2u), floor(2v))`(浮動小数の誤差に `1e-9` を足してから切り捨てる)、それぞれ 1 以上。
+いずれかの `r` が 0 以下(中心が `E` か `crop_bound` の外)なら `invalid_argument`。
+
+この大きさは中心・新しい角度・`E`・`crop_bound` だけで決まり、**現在の大きさに依存しない**。そのため、水平化(05 §8.3)や
+`auto_straighten` を繰り返しても縮みが積み重ならず、`+3°` の後に `−3°` で元の大きさに戻り、小さな回転を `N` 回行った結果は
+合計の角度で 1 回回した結果と同じになる。`crop_bound` が無く中心が `E` の中心にあるとき(開いた直後の画像)、
+結果は「`E` を回転した画像に内接する最大の軸平行矩形」になる。
 
 **微小角** `fine_angle`: 画像の見かけの回転角 `a = −σ·f.angle` から 90 度単位の回転を除いたもの。
 `fine_angle = a − 90·round(a / 90)`、範囲は `[-45, 45]`。ステータスバー、状態通知、角度ダイヤルが使う。
@@ -546,6 +560,7 @@ Region = { index, cx, cy, width, height, angle, confidence }   // index は 1 �
 - `detect_regions`: `min_area_ratio` は 0..=1、`max_regions` は 1 以上。外れたら `invalid_argument`。
 - `auto_straighten`: `estimate_skew` を行い、`confidence >= 0.3` かつ `|correction_angle| >= 0.02` なら
   `rotate(correction_angle, crop)` を適用して `applied = true`。そうでなければ何もしない。
+  `crop` の大きさは現在の大きさではなく元の画像の外形から決まる(§5)ので、繰り返しても縮みは積み重ならない。
 - `auto_extract`: `detect_regions` → `confidence >= 0.5` の領域だけを `extract_regions`。1 つも無ければ
   `documents` は空(エラーにしない)。
 

@@ -256,6 +256,30 @@ fn geometry_commands_and_undo() {
 }
 
 #[test]
+fn repeated_straightening_does_not_shrink() {
+    // Issue #11: the kept area comes from the original extent, not the current canvas.
+    let (mut t, _dir, _) = opened("straighten", 400, 300);
+    let once = t.ok(json!({"type": "rotate", "angle": 3, "mode": "crop"}));
+    let twice = t.ok(json!({"type": "rotate", "angle": 3, "mode": "crop"}));
+    let back = t.ok(json!({"type": "rotate", "angle": -6, "mode": "crop"}));
+    assert_eq!(back, json!({"width": 400, "height": 300}));
+    let (mut t2, _dir2, _) = opened("straighten2", 400, 300);
+    assert_eq!(
+        t2.ok(json!({"type": "rotate", "angle": 6, "mode": "crop"})),
+        twice
+    );
+    assert_ne!(once, twice);
+    // Undo walks back through the same sizes.
+    t.ok(json!({"type": "undo"}));
+    assert_eq!(
+        (t.info()["width"].clone(), t.info()["height"].clone()),
+        (twice["width"].clone(), twice["height"].clone())
+    );
+    t.ok(json!({"type": "undo"}));
+    assert_eq!(t.info()["width"], once["width"]);
+}
+
+#[test]
 fn nudges_coalesce_with_clock() {
     let (mut t, _dir, _) = opened("coalesce", 20, 20);
     for _ in 0..3 {

@@ -47,31 +47,123 @@ fn finite(v: f64, name: &str) -> Result<f64> {
     }
 }
 
-/// Largest axis-aligned rectangle inside a `w × h` rectangle rotated by θ (spec 01 §5).
-pub fn inscribed_size(w: f64, h: f64, theta: f64) -> (f64, f64) {
-    let (s, c) = sin_cos_deg(theta);
-    let (n, c) = (s.abs(), c.abs());
-    if n == 0.0 {
-        return (w, h);
+/// Half-extents `(u, v)` maximising `u·v` under constraints `a·u + b·v <= r` (`a, b >= 0`).
+/// `None` when no rectangle of positive area satisfies them.
+///
+/// The feasible set is a convex polygon and `u·v` is quasi-concave, so the optimum is either
+/// where one constraint line touches a level curve of `u·v` (`u = r/2a`, `v = r/2b`) or at a
+/// vertex where two lines cross. Trying every such candidate is exact and cheap.
+fn max_centered_rect(cons: &[(f64, f64, f64)]) -> Option<(f64, f64)> {
+    if cons.iter().any(|&(_, _, r)| r <= 0.0) {
+        return None;
     }
-    if c == 0.0 {
-        return (h, w);
-    }
-    let long = w.max(h);
-    let short = w.min(h);
-    let (wr, hr) = if short <= 2.0 * n * c * long || (n - c).abs() < 1e-10 {
-        let x = short / 2.0;
-        if w >= h {
-            (x / n, x / c)
-        } else {
-            (x / c, x / n)
-        }
-    } else {
-        let d = c * c - n * n;
-        ((w * c - h * n) / d, (h * c - w * n) / d)
+    let feasible = |u: f64, v: f64| {
+        u > 0.0
+            && v > 0.0
+            && cons
+                .iter()
+                .all(|&(a, b, r)| a * u + b * v <= r * (1.0 + 1e-12) + 1e-12)
     };
-    // Guard against float error pushing the floor up by one.
-    ((wr + 1e-9).floor().max(1.0), (hr + 1e-9).floor().max(1.0))
+    let mut best: Option<(f64, f64)> = None;
+    let mut consider = |u: f64, v: f64| {
+        if feasible(u, v) && best.is_none_or(|(bu, bv)| u * v > bu * bv) {
+            best = Some((u, v));
+        }
+    };
+    for &(a, b, r) in cons {
+        if a > 0.0 && b > 0.0 {
+            consider(r / (2.0 * a), r / (2.0 * b));
+        }
+    }
+    for (i, &(a1, b1, r1)) in cons.iter().enumerate() {
+        for &(a2, b2, r2) in &cons[i + 1..] {
+            let det = a1 * b2 - a2 * b1;
+            if det.abs() > 1e-15 {
+                consider((r1 * b2 - r2 * b1) / det, (a1 * r2 - a2 * r1) / det);
+            }
+        }
+    }
+    best
+}
+
+/// The two constraints that keep a rectangle centred on `c` at base-space angle `angle`,
+/// with half-extents `(u, v)`, inside `k` (spec 01 §5): with `φ = angle − k.angle` and `d` the
+/// offset of `c` from `k`'s centre along `k`'s axes,
+/// `u·|cos φ| + v·|sin φ| <= k.width/2 − |d.x|` and `u·|sin φ| + v·|cos φ| <= k.height/2 − |d.y|`.
+fn inside_constraints(k: &RotRect, c: Point, angle: f64) -> [(f64, f64, f64); 2] {
+    let (s, co) = sin_cos_deg(angle - k.angle);
+    let (n, co) = (s.abs(), co.abs());
+    let (ks, kc) = sin_cos_deg(k.angle);
+    let d = c - k.center();
+    let dx = kc * d.x + ks * d.y;
+    let dy = -ks * d.x + kc * d.y;
+    [
+        (co, n, k.width / 2.0 - dx.abs()),
+        (n, co, k.height / 2.0 - dy.abs()),
+    ]
+}
+
+/// Whole-pixel size of the half-extents `(u, v)`, each at least 1.
+fn whole_size(u: f64, v: f64) -> (f64, f64) {
+    // Guard against float error pushing the floor down by one (e.g. 299.99999999 for 300).
+    (
+        (2.0 * u + 1e-9).floor().max(1.0),
+        (2.0 * v + 1e-9).floor().max(1.0),
+    )
+}
+
+/// Largest axis-aligned rectangle inside a `w × h` rectangle rotated by θ, centred on it.
+pub fn inscribed_size(w: f64, h: f64, theta: f64) -> (f64, f64) {
+    let k = RotRect {
+        cx: 0.0,
+        cy: 0.0,
+        width: w,
+        height: h,
+        angle: 0.0,
+    };
+    let cons = inside_constraints(&k, Point::new(0.0, 0.0), theta);
+    max_centered_rect(&cons).map_or((1.0, 1.0), |(u, v)| whole_size(u, v))
+}
+
+/// The original extent (spec 01 §5): the placement of the bottom image layer in base space,
+/// i.e. the area `reset_frame` fits the frame to (before rounding its size).
+pub fn original_extent(state: &DocState) -> RotRect {
+    let layer = state.bottom_image_layer();
+    let LayerKind::Image {
+        pixels, transform: t, ..
+    } = &layer.kind
+    else {
+        // `bottom_image_layer` only returns image layers; the frame is a harmless fallback.
+        return state.frame.as_rot_rect();
+    };
+    let (w, h) = (pixels.width as f64, pixels.height as f64);
+    RotRect {
+        cx: w / 2.0 + t.tx,
+        cy: h / 2.0 + t.ty,
+        width: w * t.scale_x.abs(),
+        height: h * t.scale_y.abs(),
+        angle: normalize_angle(t.rotation),
+    }
+}
+
+/// Canvas size for `rotate(crop)` to base-space angle `angle` (spec 01 §5): the largest
+/// rectangle centred on the current frame centre that lies inside the original extent and
+/// inside `crop_bound` when there is one. It depends only on the centre, the new angle and
+/// those two rectangles, never on the current size, so repeated straightening does not shrink
+/// cumulatively and turning back restores the size.
+pub fn straighten_size(state: &DocState, angle: f64) -> Result<(f64, f64)> {
+    let c = state.frame.center;
+    let mut cons = inside_constraints(&original_extent(state), c, angle).to_vec();
+    if let Some(b) = &state.crop_bound {
+        cons.extend(inside_constraints(b, c, angle));
+    }
+    let (u, v) = max_centered_rect(&cons).ok_or_else(|| {
+        Error::invalid(
+            "キャンバスの中心が元の画像の外にあるため、余白が出ないように回転できません。\
+             フレームをリセットするか、mode に keep か expand を指定してください",
+        )
+    })?;
+    Ok(whole_size(u, v))
 }
 
 /// Rotates the image clockwise by `theta` degrees on screen.
@@ -79,6 +171,7 @@ pub fn rotate(state: &DocState, theta: f64, mode: RotateMode) -> Result<DocState
     let theta = finite(theta, "angle")?;
     let f = state.frame;
     let (w, h) = (f.size.width, f.size.height);
+    let angle = normalize_angle(f.angle - f.sigma() * theta);
     let size = match mode {
         RotateMode::Keep => f.size,
         RotateMode::Expand => {
@@ -87,16 +180,12 @@ pub fn rotate(state: &DocState, theta: f64, mode: RotateMode) -> Result<DocState
             check_canvas((w * c + h * n).round().max(1.0), (w * n + h * c).round().max(1.0))?
         }
         RotateMode::Crop => {
-            let (a, b) = inscribed_size(w, h, theta);
+            let (a, b) = straighten_size(state, angle)?;
             check_canvas(a, b)?
         }
     };
     let mut next = state.clone();
-    next.frame = Frame {
-        size,
-        angle: normalize_angle(f.angle - f.sigma() * theta),
-        ..f
-    };
+    next.frame = Frame { size, angle, ..f };
     Ok(next)
 }
 
@@ -143,6 +232,7 @@ pub fn crop(state: &DocState, r: &RotRect) -> Result<DocState> {
         angle: normalize_angle(f.angle + f.sigma() * r.angle),
         flip_h: f.flip_h,
     };
+    next.crop_bound = Some(next.frame.as_rot_rect());
     Ok(next)
 }
 
@@ -150,27 +240,19 @@ pub fn crop_rect(state: &DocState, r: &Rect) -> Result<DocState> {
     crop(state, &RotRect::from_rect(r))
 }
 
-/// Fits the frame to the bottom image layer's placement.
+/// Fits the frame to the bottom image layer's placement (the original extent) and forgets
+/// the crop bound.
 pub fn reset_frame(state: &DocState) -> Result<DocState> {
-    let layer = state.bottom_image_layer();
-    let LayerKind::Image {
-        pixels, transform: t, ..
-    } = &layer.kind
-    else {
-        return Err(Error::internal("最下層の画像レイヤーが見つかりません"));
-    };
-    let (w, h) = (pixels.width as f64, pixels.height as f64);
-    let size = check_canvas(
-        (w * t.scale_x.abs()).round().max(1.0),
-        (h * t.scale_y.abs()).round().max(1.0),
-    )?;
+    let e = original_extent(state);
+    let size = check_canvas(e.width.round().max(1.0), e.height.round().max(1.0))?;
     let mut next = state.clone();
     next.frame = Frame {
-        center: Point::new(w / 2.0 + t.tx, h / 2.0 + t.ty),
+        center: e.center(),
         size,
-        angle: normalize_angle(t.rotation),
+        angle: e.angle,
         flip_h: false,
     };
+    next.crop_bound = None;
     Ok(next)
 }
 
@@ -469,6 +551,153 @@ mod tests {
         // A square at 45° keeps a square of side w/√2.
         let (a, b) = inscribed_size(100.0, 100.0, 45.0);
         assert_eq!((a, b), (70.0, 70.0));
+    }
+
+    /// The closed form spec 01 §5 used before the general solver, as a cross-check.
+    fn inscribed_closed_form(w: f64, h: f64, theta: f64) -> (f64, f64) {
+        let (s, c) = sin_cos_deg(theta);
+        let (n, c) = (s.abs(), c.abs());
+        let long = w.max(h);
+        let short = w.min(h);
+        let (wr, hr) = if short <= 2.0 * n * c * long || (n - c).abs() < 1e-10 {
+            let x = short / 2.0;
+            if w >= h {
+                (x / n, x / c)
+            } else {
+                (x / c, x / n)
+            }
+        } else {
+            let d = c * c - n * n;
+            ((w * c - h * n) / d, (h * c - w * n) / d)
+        };
+        ((wr + 1e-9).floor().max(1.0), (hr + 1e-9).floor().max(1.0))
+    }
+
+    #[test]
+    fn solver_matches_the_closed_form() {
+        for (w, h) in [
+            (300.0, 200.0),
+            (200.0, 300.0),
+            (400.0, 100.0),
+            (500.0, 500.0),
+            (37.0, 1000.0),
+        ] {
+            for theta in [0.5, 3.0, 7.0, -13.0, 25.0, 40.0, 44.9, 45.0, 60.0, -80.0] {
+                let got = inscribed_size(w, h, theta);
+                let want = inscribed_closed_form(w, h, theta);
+                assert!(got == want, "{w}×{h} θ={theta}: {got:?} vs {want:?}");
+            }
+        }
+    }
+
+    /// Corners of the frame in base space all lie inside `k` (within `eps` pixels).
+    fn frame_inside(f: &Frame, k: &RotRect, eps: f64) -> bool {
+        f.as_rot_rect().corners().iter().all(|&q| k.contains(q, eps))
+    }
+
+    #[test]
+    fn straighten_there_and_back_restores_the_size() {
+        for s in [
+            doc(300, 200),
+            flip(&doc(300, 200), Axis::Horizontal),
+            doc(1001, 999),
+        ] {
+            let a = rotate(&s, 3.0, RotateMode::Crop).unwrap();
+            assert!(a.frame.size.width < s.frame.size.width);
+            let b = rotate(&a, -3.0, RotateMode::Crop).unwrap();
+            assert_eq!(b.frame.size, s.frame.size);
+            assert!(close(b.frame.angle, s.frame.angle));
+            assert!(b.frame.center.dist(s.frame.center) < 1e-9);
+        }
+    }
+
+    #[test]
+    fn small_straightens_equal_one_by_the_sum() {
+        let s = doc(640, 480);
+        let mut r = s.clone();
+        for _ in 0..7 {
+            r = rotate(&r, 0.5, RotateMode::Crop).unwrap();
+        }
+        let once = rotate(&s, 3.5, RotateMode::Crop).unwrap();
+        assert_eq!(r.frame.size, once.frame.size);
+        assert!(close(r.frame.angle, once.frame.angle));
+        // Alternating directions does not shrink either.
+        let mut z = s.clone();
+        for d in [2.0, -4.0, 1.5, 0.5] {
+            z = rotate(&z, d, RotateMode::Crop).unwrap();
+        }
+        assert_eq!(z.frame.size, s.frame.size);
+    }
+
+    #[test]
+    fn straighten_stays_inside_the_original_extent() {
+        let s = doc(400, 300);
+        let e = original_extent(&s);
+        let mut r = s.clone();
+        for d in [7.0, -2.0, 30.0, -44.0, 12.5, 90.0, -3.0] {
+            r = rotate(&r, d, RotateMode::Crop).unwrap();
+            assert!(frame_inside(&r.frame, &e, 1e-6), "{:?}", r.frame);
+            // The kept area is as large as the canvas-only formula for a single turn.
+            let total = -r.frame.angle;
+            let (w, h) = inscribed_size(400.0, 300.0, total);
+            assert_eq!(r.frame.size, Size::new(w, h), "total {total}");
+        }
+    }
+
+    #[test]
+    fn straighten_after_a_crop_keeps_inside_the_crop() {
+        let s = doc(1000, 800);
+        let c = crop_rect(&s, &Rect::new(100.0, 100.0, 300.0, 200.0)).unwrap();
+        let b = c.crop_bound.unwrap();
+        let r = rotate(&c, 4.0, RotateMode::Crop).unwrap();
+        assert!(frame_inside(&r.frame, &b, 1e-6));
+        assert_eq!(
+            r.frame.size,
+            Size::new(
+                inscribed_size(300.0, 200.0, 4.0).0,
+                inscribed_size(300.0, 200.0, 4.0).1
+            )
+        );
+        let back = rotate(
+            &rotate(&r, 2.0, RotateMode::Crop).unwrap(),
+            -6.0,
+            RotateMode::Crop,
+        )
+        .unwrap();
+        assert_eq!(back.frame.size, Size::new(300.0, 200.0));
+        assert_eq!(back.crop_bound, c.crop_bound);
+        // reset_frame forgets the crop: straightening then uses the whole image again.
+        let f = reset_frame(&r).unwrap();
+        assert_eq!(f.crop_bound, None);
+        assert_eq!(f.frame, s.frame);
+    }
+
+    #[test]
+    fn straighten_a_crop_reaching_past_the_image() {
+        // A crop that extends 50 px past the right edge: straightening also trims the
+        // transparent part, staying inside both the crop and the image.
+        let s = doc(400, 300);
+        let c = crop_rect(&s, &Rect::new(200.0, 0.0, 250.0, 300.0)).unwrap();
+        let r = rotate(&c, 0.0001, RotateMode::Crop).unwrap();
+        assert!(frame_inside(&r.frame, &original_extent(&s), 1e-6));
+        assert!(frame_inside(&r.frame, &c.crop_bound.unwrap(), 1e-6));
+        assert!(r.frame.size.width <= 150.0);
+    }
+
+    #[test]
+    fn straighten_off_centre_and_outside() {
+        // The bottom layer moved: the frame centre is off the extent's centre.
+        let s = doc(400, 300);
+        let mut moved = s.clone();
+        if let LayerKind::Image { transform, .. } = &mut moved.layers[0].kind {
+            transform.tx = 100.0;
+        }
+        let r = rotate(&moved, 5.0, RotateMode::Crop).unwrap();
+        assert!(frame_inside(&r.frame, &original_extent(&moved), 1e-6));
+        assert!(r.frame.center.dist(s.frame.center) < 1e-9);
+        // The centre outside the image: no rectangle fits.
+        let out = crop_rect(&s, &Rect::new(500.0, 0.0, 50.0, 50.0)).unwrap();
+        assert!(rotate(&out, 2.0, RotateMode::Crop).is_err());
     }
 
     #[test]

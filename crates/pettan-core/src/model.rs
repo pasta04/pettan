@@ -65,6 +65,11 @@ pub struct DocState {
     /// Bottom to top. Always contains at least one image layer.
     pub layers: Vec<Layer>,
     pub selected_layer: LayerId,
+    /// The last explicit crop as a rectangle in base space (`None`: no crop since the image
+    /// was opened or the frame reset). `rotate(crop)` keeps the frame inside it as well as
+    /// inside the original extent, so repeated straightening does not shrink cumulatively
+    /// (spec 01 §5).
+    pub crop_bound: Option<RotRect>,
 }
 
 impl DocState {
@@ -86,6 +91,7 @@ impl DocState {
                 },
             }],
             selected_layer: layer_id,
+            crop_bound: None,
         }
     }
 
