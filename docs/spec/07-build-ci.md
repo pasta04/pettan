@@ -245,7 +245,7 @@ jobs:
 - まだ存在しない部分に対応するジョブ・ステップは、その部分を実装する PR で足す
   (最初から全部を書いて失敗させない)。
 - `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `target/assets/photo_24mp.jpg` 指定で各 10 回実行し、
-  中央値を Markdown の表で出力する。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
+  中央値を Markdown の表で出力する(列は 05 §12 の JSON の各時刻)。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
   `photo_24mp.jpg` が無ければ(`make-assets.ps1` ができる前)画像ありの計測は省き、その旨を出力する。
   1 回が 60 秒を超えるか、終了コードが 0 でなければ失敗にする(起動が止まったことに気づくため)。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて

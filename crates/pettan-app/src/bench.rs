@@ -15,8 +15,11 @@ pub struct StartupTimes {
     pub instance_ms: Option<f64>,
     pub window_shown_ms: Option<f64>,
     pub first_frame_ms: Option<f64>,
-    /// Only when files were given on the command line.
+    /// Only when files were given on the command line: the first frame with image content
+    /// (the reduced preview, spec 05 §9.4)...
     pub first_image_ms: Option<f64>,
+    /// ...and the first frame with the final render of the fully decoded image.
+    pub full_image_ms: Option<f64>,
     pub exe_bytes: Option<u64>,
 }
 
@@ -33,6 +36,7 @@ impl StartupTimes {
             ("window_shown_ms", self.window_shown_ms),
             ("first_frame_ms", self.first_frame_ms),
             ("first_image_ms", self.first_image_ms),
+            ("full_image_ms", self.full_image_ms),
         ];
         let mut parts: Vec<String> = ms
             .iter()
@@ -57,11 +61,23 @@ mod tests {
             window_shown_ms: Some(21.44),
             first_frame_ms: Some(38.86),
             first_image_ms: None,
+            full_image_ms: None,
             exe_bytes: Some(2310144),
         };
         assert_eq!(
             t.to_json(),
             r#"{"window_shown_ms":21.4,"first_frame_ms":38.9,"exe_bytes":2310144}"#
+        );
+        let t = StartupTimes {
+            main_ms: Some(4.06),
+            instance_ms: Some(4.6),
+            first_image_ms: Some(80.04),
+            full_image_ms: Some(260.25),
+            ..t
+        };
+        assert_eq!(
+            t.to_json(),
+            r#"{"main_ms":4.1,"instance_ms":4.6,"window_shown_ms":21.4,"first_frame_ms":38.9,"first_image_ms":80.0,"full_image_ms":260.3,"exe_bytes":2310144}"#
         );
     }
 }

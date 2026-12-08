@@ -30,6 +30,20 @@ pub(super) struct RenderState {
     pub(super) interactive: bool,
 }
 
+impl RenderState {
+    /// A new generation: results of earlier requests are dropped from now on.
+    pub(super) fn next_generation(&mut self) -> u64 {
+        self.generation += 1;
+        self.generation
+    }
+
+    /// Shows `view` until the next render result arrives (the preview of a file just
+    /// opened, spec 05 §9.4).
+    pub(super) fn show_placeholder(&mut self, view: Arc<RenderedView>) {
+        self.shown = Some(view);
+    }
+}
+
 impl App {
     /// The window's client area changed size or DPI: lays out the window and places the
     /// canvas viewport (spec 05 §6.2 `WM_SIZE`).
@@ -47,8 +61,12 @@ impl App {
             .unwrap_or_else(|| Layout::compute(Size::new(0.0, 0.0), self.scale))
     }
 
-    /// The view mapping of the active document.
+    /// The view mapping of the active document. `None` while the preview of a file being
+    /// opened covers it (spec 05 §9.4).
     pub fn canvas_view(&self) -> Option<(DocId, CanvasView)> {
+        if self.preview_shown() {
+            return None;
+        }
         let id = self.session.active?;
         let doc = self.session.doc(id)?;
         let v = self.view.views.get(&id)?;
@@ -128,14 +146,31 @@ impl App {
         }
     }
 
+    /// The canvas shows image content: the preview of a file being opened or a render result
+    /// of the active document (`first_image_ms`, spec 05 §12).
+    pub fn canvas_has_image(&self) -> bool {
+        self.shown_image().is_some()
+    }
+
+    /// The canvas shows the final stage of the latest render request of the active document
+    /// (or its failure), or there is nothing to render (`full_image_ms`, spec 05 §12).
+    pub fn canvas_final(&self) -> bool {
+        !self.preview_shown() && self.render_settled()
+    }
+
     /// The pixels the canvas shows, for uploading to the GPU.
     pub fn shown_image(&self) -> Option<&Arc<RenderedView>> {
+        if let Some((_, v)) = self.preview_canvas() {
+            return Some(v);
+        }
         let id = self.session.active?;
         self.render.shown.as_ref().filter(|v| v.doc == id)
     }
 
     /// The tabs in order: documents, then files still loading (spec 05 §7.2).
+    /// While a preview is shown, its loading tab is the active one (spec 05 §9.4).
     pub fn tab_items(&self) -> Vec<TabItem> {
+        let preview = self.visible_preview().map(|p| p.job);
         let mut tabs: Vec<TabItem> = self
             .session
             .docs
@@ -144,14 +179,14 @@ impl App {
                 key: TabKey::Doc(d.id),
                 title: d.title.clone(),
                 dirty: d.dirty(),
-                active: self.session.active == Some(d.id),
+                active: preview.is_none() && self.session.active == Some(d.id),
             })
             .collect();
         tabs.extend(self.pending_opens().into_iter().map(|p| TabItem {
             key: TabKey::Loading(p.job),
             title: p.name,
             dirty: false,
-            active: false,
+            active: preview == Some(p.job),
         }));
         tabs
     }
@@ -171,10 +206,16 @@ impl App {
                 detections: self.session.valid_detection(*id).map(<[_]>::len),
             })
         });
-        let canvas = view.map(|(_, cv)| CanvasModel {
-            view: cv,
-            bitmap: self.shown_image().map(|v| cv.rect_to_screen(v.region)),
-        });
+        let canvas = match self.preview_canvas() {
+            Some((cv, v)) => Some(CanvasModel {
+                view: cv,
+                bitmap: Some(cv.rect_to_screen(v.region)),
+            }),
+            None => view.map(|(_, cv)| CanvasModel {
+                view: cv,
+                bitmap: self.shown_image().map(|v| cv.rect_to_screen(v.region)),
+            }),
+        };
         let tabs = self.tab_items();
         let active = tabs.iter().find(|t| t.active).map(|t| t.key);
         FrameModel {
