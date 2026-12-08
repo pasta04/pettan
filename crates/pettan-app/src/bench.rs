@@ -14,8 +14,12 @@ pub static INSTANCE_MS: OnceLock<f64> = OnceLock::new();
 pub struct StartupTimes {
     pub main_ms: Option<f64>,
     pub instance_ms: Option<f64>,
+    /// After `CreateWindowExW` and the dark title bar, before `ShowWindow` (step 3 in two).
+    pub window_created_ms: Option<f64>,
     pub window_shown_ms: Option<f64>,
     pub first_frame_ms: Option<f64>,
+    /// The reduced preview (spec 05 §9.4) arrived on the UI thread, before it is drawn.
+    pub preview_ms: Option<f64>,
     /// Only when files were given on the command line: the first frame with image content
     /// (the reduced preview, spec 05 §9.4)...
     pub first_image_ms: Option<f64>,
@@ -48,8 +52,10 @@ impl StartupTimes {
         let ms = [
             ("main_ms", self.main_ms),
             ("instance_ms", self.instance_ms),
+            ("window_created_ms", self.window_created_ms),
             ("window_shown_ms", self.window_shown_ms),
             ("first_frame_ms", self.first_frame_ms),
+            ("preview_ms", self.preview_ms),
             ("first_image_ms", self.first_image_ms),
             ("full_image_ms", self.full_image_ms),
             ("gpu_frame_ms", self.gpu_frame_ms),
@@ -99,6 +105,8 @@ mod tests {
             r#"{"main_ms":4.1,"instance_ms":4.6,"window_shown_ms":21.4,"first_frame_ms":38.9,"first_image_ms":80.0,"full_image_ms":260.3,"exe_bytes":2310144}"#
         );
         let t = StartupTimes {
+            window_created_ms: Some(15.02),
+            preview_ms: Some(70.0),
             gpu_frame_ms: Some(301.0),
             d2d_factory_ms: Some(1.23),
             dwrite_ms: Some(2.0),
@@ -110,7 +118,7 @@ mod tests {
         };
         assert_eq!(
             t.to_json(),
-            r#"{"main_ms":4.1,"instance_ms":4.6,"window_shown_ms":21.4,"first_frame_ms":38.9,"first_image_ms":80.0,"full_image_ms":260.3,"gpu_frame_ms":301.0,"d2d_factory_ms":1.2,"dwrite_ms":2.0,"device_ms":8.0,"target_ms":3.5,"first_draw_ms":4.0,"gpu_device_ms":255.6,"exe_bytes":2310144}"#
+            r#"{"main_ms":4.1,"instance_ms":4.6,"window_created_ms":15.0,"window_shown_ms":21.4,"first_frame_ms":38.9,"preview_ms":70.0,"first_image_ms":80.0,"full_image_ms":260.3,"gpu_frame_ms":301.0,"d2d_factory_ms":1.2,"dwrite_ms":2.0,"device_ms":8.0,"target_ms":3.5,"first_draw_ms":4.0,"gpu_device_ms":255.6,"exe_bytes":2310144}"#
         );
     }
 }

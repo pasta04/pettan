@@ -164,6 +164,10 @@ fn preview_stands_in_until_the_full_render_replaces_it() {
     let (job, reply) = h.start_open("a.png", 2000, 1000);
     assert_eq!(h.app.jobs_running(), 1);
     assert!(!h.app.canvas_has_image() && !h.app.preview_shown());
+    assert!(
+        h.app.waiting_for_first_image(),
+        "the GPU device waits (spec 05 §2 step 7)"
+    );
     h.app.take_redraw();
 
     h.app.job_event(JobEvent::Preview {
@@ -171,6 +175,7 @@ fn preview_stands_in_until_the_full_render_replaces_it() {
         image: preview(500, 250, (2000, 1000)),
     });
     assert!(h.app.preview_shown() && h.app.canvas_has_image() && !h.app.canvas_final());
+    assert!(!h.app.waiting_for_first_image());
     assert!(h.app.take_redraw());
     let tabs = h.app.tab_items();
     assert_eq!(tabs.len(), 1);
@@ -246,6 +251,7 @@ fn late_invalid_and_cancelled_previews_are_not_shown() {
     h.renders.last();
     h.app.cancel_open(job);
     assert!(!h.app.preview_shown());
+    assert!(!h.app.waiting_for_first_image(), "nothing is being opened");
     let a = h.app.session.active.unwrap();
     assert_eq!(h.renders.last().unwrap().doc, a);
     h.run_jobs();

@@ -269,6 +269,12 @@ impl App {
         }
     }
 
+    /// A file is being opened and nothing of it is on the canvas yet (spec 05 §2 step 7: the
+    /// hardware device waits, so its driver does not compete with the decode at startup).
+    pub fn waiting_for_first_image(&self) -> bool {
+        !self.pending_opens().is_empty() && !self.canvas_has_image()
+    }
+
     /// The canvas shows image content: the preview of a file being opened or a render result
     /// of the active document (`first_image_ms`, spec 05 §12).
     pub fn canvas_has_image(&self) -> bool {

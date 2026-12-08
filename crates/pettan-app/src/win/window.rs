@@ -111,6 +111,8 @@ struct Shell {
     target: Option<WindowTarget>,
     gpu: Gpu,
     gpu_attempts: u32,
+    /// Step 7 waits for the first image of the files being opened (spec 05 §2).
+    gpu_after_image: bool,
     scale: Scale,
     client: (u32, u32),
     first_frame: bool,
@@ -344,6 +346,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         );
         hwnd
     };
+    let window_created_ms = sys::ms_since_process_start();
 
     // The pool and the render thread spawn their threads on first use (step 4), not here.
     let notify_hwnd = hwnd.0 as usize;
@@ -394,6 +397,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         target: None,
         gpu: Gpu::Idle,
         gpu_attempts: 0,
+        gpu_after_image: false,
         scale: window_scale(hwnd),
         client: client_size(hwnd),
         first_frame: false,
@@ -423,6 +427,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         if let Some(b) = &mut s.bench {
             b.times.main_ms = crate::bench::MAIN_MS.get().copied();
             b.times.instance_ms = crate::bench::INSTANCE_MS.get().copied();
+            b.times.window_created_ms = Some(window_created_ms);
             b.times.window_shown_ms = Some(sys::ms_since_process_start());
         }
         // Step 4: decode the files from the command line on the workers.
@@ -621,6 +626,7 @@ impl Shell {
             }
         }
         self.finish_bench_if_done();
+        self.start_gpu_after_image();
         Ok(())
     }
 
@@ -835,7 +841,22 @@ impl Shell {
         while let Ok(ev) = self.jobs.try_recv() {
             self.app.job_event(ev);
         }
+        if let Some(b) = &mut self.bench {
+            if b.times.preview_ms.is_none() && self.app.preview_shown() {
+                b.times.preview_ms = Some(sys::ms_since_process_start());
+            }
+        }
         self.check_images_done();
+    }
+
+    /// Step 7: while a file from the command line is being opened, the hardware device is
+    /// made only after a frame that shows its first image, or after the open failed (the
+    /// error toast is drawn too) (spec 05 §2). Called after each frame.
+    fn start_gpu_after_image(&mut self) {
+        if self.gpu_after_image && !self.app.waiting_for_first_image() {
+            self.gpu_after_image = false;
+            self.start_gpu();
+        }
     }
 
     /// Allowed while a dialog is open (spec 05 §4.1): it only touches what is displayed.
@@ -1386,7 +1407,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             sys::com_init_sta();
             with_shell(|s| {
                 s.start_pipe_server();
-                s.start_gpu();
+                if s.app.waiting_for_first_image() {
+                    s.gpu_after_image = true;
+                } else {
+                    s.start_gpu();
+                }
                 // Starts `--script`, which waits for the first frame (see advance_test_run).
                 s.flush();
             });

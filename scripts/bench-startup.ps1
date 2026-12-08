@@ -41,7 +41,7 @@ function Get-Median($values) {
 
 # Points in time since process start, then durations of the parts of the first frame and of
 # the GPU device creation (spec 05 §12).
-$timeKeys = @("main_ms", "instance_ms", "window_shown_ms", "first_frame_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
+$timeKeys = @("main_ms", "instance_ms", "window_created_ms", "window_shown_ms", "first_frame_ms", "preview_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
 $partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "gpu_device_ms")
 
 # Each line is parenthesized: the comma operator binds tighter than `+`, so without them the two
@@ -68,6 +68,7 @@ $lines = @("## 起動時間(中央値、各 $runs 回、ミリ秒)", "")
 $lines += Format-Header $timeKeys
 foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $timeKeys }
 $lines += ""
+$lines += "window_created_ms はウィンドウを作り終えた(表示する前の)時点、preview_ms は縮小デコードの仮の画像が UI に届いた時点。"
 $lines += "first_image_ms は画像の内容(縮小デコードの仮の画像)を最初に描いた時点、full_image_ms はフル解像度の表示が終わった時点、"
 $lines += "gpu_frame_ms は GPU のデバイスで最初に描いた時点(spec 05 §12)。最初のフレームは WARP で描く。"
 $lines += ""

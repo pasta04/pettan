@@ -103,6 +103,10 @@ t0  プロセス開始
     - パイプサーバーの受付スレッドを起こす(手順 2 で作った最初のインスタンスを渡す)
     - GPU(ハードウェア)の D3D11 デバイスと D2D デバイスを、別スレッドで作り始める。
       できたら WM_APP_GPU_DEVICE で知らせ、UI スレッドがレンダーターゲットをそれで作り直す(§6.2)。
+      ただし、コマンドラインのファイルを開いている途中で、まだその画像(仮の画像を含む)を描いていなければ、
+      画像を描いたフレームの後(開くのが失敗したときは、その後のフレームの後)まで始めない(`App::waiting_for_first_image`)。
+      GPU のドライバーの読み込み(issue #5 の機械で 230〜250 ms)が、縮小デコード(WIC の DLL の読み込みを含む)と
+      ローダーのロックや CPU を取り合い、t3 を遅らせないようにするため。その間の描画は WARP で行う。
     - DragAcceptFiles
  8. 縮小デコードの仮の画像(§9.4)が届いたら、読み込み中のタブに表示する。          ← t3 first_image
  9. デコード完了 → タブを作り、レンダリング結果(最終段階)を表示する。              ← t4 full_image
@@ -773,6 +777,8 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
 
 - **`--bench-startup=<path>`**: §2 の `t1`・`t2`・`t3`・`t4`(後の 2 つはファイル指定があれば)を、プロセス開始からのミリ秒で記録して終了する。
   内訳を見るために、`main` に入った時刻 `main_ms` と、ミューテックスとパイプの最初のインスタンスを作り終えた時刻 `instance_ms` も記録する。
+  同じく、ウィンドウを作り終えた(`CreateWindowExW` とタイトルバーの設定の後、`ShowWindow` の前の)時刻 `window_created_ms` と、
+  縮小デコードの仮の画像(§9.4)が UI スレッドに届いた時刻 `preview_ms`(仮の画像を作らなかったときは省く)も記録する。
   プロセス開始時刻は `GetProcessTimes` の作成時刻を使う。値は小数第 1 位に丸め、`first_image_ms` と `full_image_ms` はファイル指定が無ければ省く。
   - `first_image_ms`(`t3`): キャンバスに画像の内容(仮の画像(§9.4)またはレンダリング結果)を描いた最初のフレーム。
     起動時の `open_image` がすべて失敗した場合は、それらが終わった後の最初のフレーム。
@@ -791,7 +797,7 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
-{"main_ms": 4.1, "instance_ms": 4.6, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3, "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0, "gpu_device_ms": 30.1, "exe_bytes": 2310144}
+{"main_ms": 4.1, "instance_ms": 4.6, "window_created_ms": 15.0, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "preview_ms": 70.0, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3, "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0, "gpu_device_ms": 30.1, "exe_bytes": 2310144}
 ```
 
 - **`--script=<path>`**: 1 行 1 コマンドの JSONL(`Command` の JSON)。起動時のファイルを開き終えた後、1 行ずつ `dispatch` し、
