@@ -1,0 +1,6 @@
+//! Thin Win32 / COM wrappers. The only place in this crate with `unsafe` (spec 05 §1).
+
+pub mod d2d;
+pub mod sys;
+pub mod wic;
+pub mod window;

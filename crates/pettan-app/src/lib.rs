@@ -1,0 +1,15 @@
+//! pettan.exe internals (spec 05). The binary's startup sequence is in `main.rs`.
+//!
+//! Everything outside `win/` is OS-independent and unit-tested on Linux (spec 05 §1.1);
+//! `unsafe` is confined to `win/`.
+
+pub mod app;
+pub mod args;
+pub mod bench;
+pub mod instance;
+pub mod jobs;
+pub mod ui;
+pub mod view;
+
+#[cfg(windows)]
+pub mod win;

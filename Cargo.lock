@@ -363,6 +363,7 @@ version = "0.1.0"
 dependencies = [
  "embed-manifest",
  "pettan-core",
+ "serde_json",
  "windows",
 ]
 
