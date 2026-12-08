@@ -96,6 +96,11 @@ rustflags = ["-C", "target-feature=+crt-static"]
 `Win32_System_LibraryLoader`、`Win32_System_Pipes`、`Win32_System_Threading`、`Win32_System_IO`、
 `Win32_System_Memory`、`Win32_System_DataExchange`、`Win32_System_Ole`、`Win32_Storage_FileSystem`、`Win32_Security`、
 `Win32_Security_Authorization`。
+ほかに、Direct2D の座標型(`Vector2`、`Matrix3x2`)に `Foundation_Numerics`、`VARIANT` / `PROPVARIANT` に `Win32_System_Variant`、
+`GetUserNameW` に `Win32_System_WindowsProgramming`、`GetSystemTimePreciseAsFileTime` に `Win32_System_SystemInformation` が要る。
+
+`pettan-app` の `dev-dependencies` で `pettan-core` の feature `image-codec` を有効にする。`App::dispatch` の Linux での単体テストが、
+ジョブを `ImageCrateCodec` で実行するため(`WicCodec` は Windows でしか動かない)。
 
 ## 3. Linux での確認(実装者向け)
 
@@ -233,6 +238,8 @@ jobs:
   (最初から全部を書いて失敗させない)。
 - `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `target/assets/photo_24mp.jpg` 指定で各 10 回実行し、
   中央値を Markdown の表で出力する。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
+  `photo_24mp.jpg` が無ければ(`make-assets.ps1` ができる前)画像ありの計測は省き、その旨を出力する。
+  1 回が 60 秒を超えるか、終了コードが 0 でなければ失敗にする(起動が止まったことに気づくため)。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
   `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
   終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。

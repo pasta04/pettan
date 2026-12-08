@@ -9,14 +9,18 @@ Win32 のウィンドウ、Direct2D による描画、WIC コーデック、パ�
 crates/pettan-app/
 ├─ build.rs                 # マニフェストの埋め込み(embed-manifest)
 └─ src/
-   ├─ main.rs               # 起動手順(§2)
+   ├─ main.rs               # 起動手順(§2)。中身はライブラリ(lib.rs)の関数を呼ぶだけ
+   ├─ lib.rs                # 以下のモジュール。win/ 以外は OS 非依存で、Linux で単体テストする
    ├─ args.rs               # コマンドライン
-   ├─ app.rs                # App: Session、ビュー状態、コマンドの振り分け(§5)
+   ├─ instance.rs           # ミューテックス名とパイプ名(04 §1.1、§12 の -test-{pid})
+   ├─ app.rs                # App: Session、ビュー状態、コマンドの振り分け(§4、§5)
+   ├─ view.rs               # ViewState / AppView とズームの計算(§5)
    ├─ jobs.rs               # ワーカープールとジョブの完了通知(§4)
+   ├─ bench.rs              # --bench-startup の出力(§12)
    ├─ renderer.rs           # レンダースレッド(§6)
    ├─ ipc/                  # パイプサーバー(04)
-   ├─ wic.rs                # WicCodec(§9)
-   ├─ win/                  # Win32 / COM の薄いラッパー(ウィンドウ、D2D、DWrite、ダイアログ、クリップボード、パイプ)
+   ├─ wic.rs                # WicCodec の OS 非依存な部分(変換先の決定、画素の詰め直し、向き、コーデックの案内。§9)
+   ├─ win/                  # Win32 / COM の薄いラッパー(ウィンドウ、D2D、DWrite、WicCodec 本体 win/wic.rs、ダイアログ、クリップボード、パイプ)
    └─ ui/
       ├─ mod.rs             # レイアウト、入力の振り分け、描画の入口(§7)
       ├─ theme.rs           # 色と寸法
@@ -189,6 +193,9 @@ pub struct AppView {
 - 新しいタブは `fit = true`。全体表示の倍率は「キャンバスがビューポートに 16 DIP の余白付きで収まる最大の倍率」、ただし 1.0 を超えない。
 - 利用者がズームやパンを行ったら `fit = false`。`set_zoom(fit)` で再び真。
 - ズームの段階(`in` / `out` / `nudge_zoom`): 現在値を 1.25 倍または 1/1.25 倍し、100% をまたぐときは 100% で止める。
+- `set_zoom(value)` は `0.01..=32` に丸める。有限の正の数でなければ `invalid_argument`。
+  `set_zoom` と `nudge_zoom` はアクティブなタブの倍率を変えるので、タブが無ければ `not_found`
+  (`set_compare`・`set_tool`・`set_show_regions` はタブが無くても成功する)。
 - フレームが変わったとき(回転・切り抜き・アンドゥ)は、`fit` が真ならそのまま追従、偽なら `center` をキャンバス中央に置き直す。
 
 ## 6. レンダリングと表示
@@ -456,7 +463,12 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
    (形式ごとのパスを自前で持たない)。取得できなければ 1。1 以外なら `IWICBitmapFlipRotator` で向きを適用する。
    RAW と HEIC のデコーダーは向きを適用済みの画像を返すことがあるので、二重に回らないか T4-5 で実ファイルを使って確かめる。
 4. `CopyPixels` で `Image` のバッファに読む(大きな画像は 1024 行ずつ)。
-5. DPI は `GetResolution`(0 や異常値は 96)。ICC は `GetColorContexts` で最初のプロファイルのバイト列。
+   ただし向きを適用する場合は 1 回で読む(回転する `IWICBitmapFlipRotator` は呼び出しのたびに元画像全体を読むため)。
+5. DPI は `GetResolution`(有限で 1〜100000 の範囲にない値は 96)。向きが 90 度・270 度の回転を含むときは縦横の DPI を入れ替える。
+   ICC は `GetColorContexts` で最初のプロファイルのバイト列。
+- フォルダを指定されたら `invalid_argument`。存在しないファイルは `not_found`(`std::fs` で先に確かめる)。
+- 個数・長さを問い合わせる呼び出し(`GetColorContexts`、`GetProfileBytes`、`GetFileExtensions`)は、
+  バッファに NULL を渡す(`windows` クレートのスライス版の関数は空のスライスでも NULL でないポインタを渡すので、vtable を直接呼ぶ)。
 
 ### 9.2 エンコード
 
@@ -509,7 +521,9 @@ RAW は `GetPreview` / `GetThumbnail` で、先に仮の画像を表示する。
 GUI を人が見なくても検証できるように、次を用意する。CI で使う([08-implementation-plan.md](08-implementation-plan.md) §3)。
 
 - **`--bench-startup=<path>`**: §2 の `t1`・`t2`・`t3`(ファイル指定があれば)を、プロセス開始からのミリ秒で記録して終了する。
-  プロセス開始時刻は `GetProcessTimes` の作成時刻を使う。
+  プロセス開始時刻は `GetProcessTimes` の作成時刻を使う。値は小数第 1 位に丸め、`first_image_ms` はファイル指定が無ければ省く。
+  ファイル指定があるときは、起動時の `open_image` がすべて終わった(失敗を含む)後の最初のフレームを `t3` とする。
+  JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
 {"window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 131.0, "exe_bytes": 2310144}
