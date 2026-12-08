@@ -501,7 +501,9 @@ impl Shell {
 
     /// `--script`, then `--ui-snapshot` once jobs and renders have settled (spec 05 §12).
     fn advance_test_run(&mut self) {
-        if self.modal_depth > 0 {
+        // Not before the first frame: ShowWindow sends WM_SIZE (and so a flush) before the
+        // command-line files are dispatched, and the script must start after those opens.
+        if self.modal_depth > 0 || !self.first_frame {
             return;
         }
         let Some(t) = &mut self.test else { return };
@@ -905,7 +907,11 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_APP_AFTER_FIRST_FRAME => {
             // Step 7.
             sys::com_init_sta();
-            with_shell(|s| s.start_pipe_server());
+            with_shell(|s| {
+                s.start_pipe_server();
+                // Starts `--script`, which waits for the first frame (see advance_test_run).
+                s.flush();
+            });
             // SAFETY: valid window.
             unsafe { DragAcceptFiles(hwnd, true) };
             true

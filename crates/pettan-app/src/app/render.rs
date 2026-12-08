@@ -166,7 +166,7 @@ impl App {
                 height: d.state.canvas_height(),
                 dpi: d.meta.dpi.0,
                 zoom: cv.zoom,
-                angle: d.state.frame.angle,
+                angle: d.state.frame.fine_angle(), // spec 05 §7.7, 01 §5
                 cursor: self.ui.cursor.and_then(|p| cv.pixel_at(p)),
                 detections: self.session.valid_detection(*id).map(<[_]>::len),
             })

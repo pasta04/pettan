@@ -570,3 +570,15 @@ fn toast_click_dismisses() {
     click(&mut h, r.center(), MouseButton::Left);
     assert!(h.app.frame_model().toast.is_none());
 }
+
+#[test]
+fn status_bar_angle_is_the_fine_angle() {
+    // spec 05 §7.7 / 01 §5: quarter turns are not part of the displayed angle.
+    let mut h = Harness::new("fine_angle");
+    h.open("a.png", 300, 200);
+    h.send(json!({"type": "rotate_90", "direction": "cw"}), Origin::Ui);
+    let angle = |h: &Harness| h.app.frame_model().image.unwrap().angle;
+    assert_eq!(angle(&h), 0.0);
+    h.send(json!({"type": "rotate", "angle": 1.5}), Origin::Ui);
+    assert!((angle(&h) - 1.5).abs() < 1e-9, "{}", angle(&h));
+}

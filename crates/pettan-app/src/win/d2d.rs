@@ -305,7 +305,7 @@ pub fn snapshot_png(
 /// Premultiplied BGRA → RGB. The frame is opaque, so un-premultiplying is only a guard.
 fn pbgra_to_rgb(pixels: &[u8]) -> Vec<u8> {
     let mut rgb = Vec::with_capacity(pixels.len() / 4 * 3);
-    for px in pixels.chunks_exact(4) {
+    for px in pixels.as_chunks::<4>().0 {
         let a = px[3] as u32;
         let un = |c: u8| {
             (c as u32 * 255 + a / 2)

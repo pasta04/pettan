@@ -43,15 +43,20 @@ jobs:
       - name: Generate test assets
         shell: pwsh
         run: ./scripts/make-assets.ps1
-      - run: cargo test --release -p pettan-app -p pettan-mcp
-      - name: End-to-end
-        run: cargo test --release -p pettan-e2e -- --test-threads=1
+      # Before the tests, so processes they start cannot disturb the timings.
       - name: Startup benchmark
         shell: pwsh
         run: ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - run: cargo test --release -p pettan-app -p pettan-mcp
+      - name: End-to-end
+        run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: UI snapshots
         shell: pwsh
         run: ./scripts/ui-snapshots.ps1
+      - name: Leftover processes
+        if: always()
+        shell: pwsh
+        run: Get-Process pettan* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, CPU, StartTime -AutoSize | Out-String -Width 200
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
