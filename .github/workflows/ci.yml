@@ -43,7 +43,7 @@ jobs:
       - run: cargo test --release -p pettan-app -p pettan-mcp
       - name: Startup benchmark
         shell: pwsh
-        run: ./scripts/bench-startup.ps1 >> $env:GITHUB_STEP_SUMMARY
+        run: ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
