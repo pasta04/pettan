@@ -95,16 +95,25 @@ t0  プロセス開始
     DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE) でタイトルバーを暗くする。
  4. コマンドラインにファイルがあれば、デコードのジョブ(と §9.4 の縮小デコード)をワーカーに投げる(§4。ここで初めてスレッドプールを作る)。
  5. メッセージループに入る。
- 6. 最初の WM_PAINT で D2D ファクトリ、レンダーターゲット、DWrite ファクトリ、テキスト形式を作り、UI を描く。  ← t2 first_frame
+ 6. 最初の WM_PAINT で D2D ファクトリ(マルチスレッド)、DWrite ファクトリ、テキスト形式を作り、
+    WARP(ソフトウェア)の D3D11 デバイスとその上のレンダーターゲット(§6.2)を作って、UI を描く。  ← t2 first_frame
  7. 最初のフレームの後(WM_APP_AFTER_FIRST_FRAME を自分に PostMessage して処理する):
     - CoInitializeEx(COINIT_APARTMENTTHREADED)(ダイアログ用。WIC はワーカー側で別に初期化する)
     - パイプサーバーの受付スレッドを起こす(手順 2 で作った最初のインスタンスを渡す)
+    - GPU(ハードウェア)の D3D11 デバイスと D2D デバイスを、別スレッドで作り始める。
+      できたら WM_APP_GPU_DEVICE で知らせ、UI スレッドがレンダーターゲットをそれで作り直す(§6.2)。
     - DragAcceptFiles
  8. 縮小デコードの仮の画像(§9.4)が届いたら、読み込み中のタブに表示する。          ← t3 first_image
  9. デコード完了 → タブを作り、レンダリング結果(最終段階)を表示する。              ← t4 full_image
 ```
 
 手順 8・9 はワーカーで並行に進むので、手順 6・7 より先に届くこともある(そのときは最初のフレームで表示する)。
+
+最初のフレームを WARP で描くのは、GPU のドライバーの初期化に数百 ms かかる機械があるため(issue #5。独立 GPU と仮想ディスプレイアダプターのある
+Windows 11 で、ウィンドウ表示から最初のフレームまで約 270 ms。GPU の無い CI では約 13 ms)。WARP のデバイスはドライバーを読み込まないので速い。
+GPU のデバイスは最初のフレームの後に別スレッドで作り、その間も UI は WARP で描いて操作に応える。
+ウィンドウの作成と並行して(手順 3 より前に)作り始めないのは、ドライバーの DLL の読み込みがローダーのロックを長く持ち、
+UI スレッドの DLL の読み込み(手順 3・6)を待たせるおそれがあるため。
 
 - レンダースレッドと `rayon` のプールは、最初に必要になったとき(最初の画像のデコードやレンダリング)に作る。
 - ウィンドウの初期位置と大きさ: 主モニターの作業領域の 80%、中央。保存・復元はしない。
@@ -143,7 +152,7 @@ pettan.exe [オプション] [ファイル...]
 | DLL | 最初に使う時点 |
 |-----|----------------|
 | `dwmapi.dll` | 手順 3(タイトルバーを暗くする) |
-| `d2d1.dll`、`dwrite.dll` | 手順 6(最初の `WM_PAINT`) |
+| `d2d1.dll`、`dwrite.dll`、`d3d11.dll` | 手順 6(最初の `WM_PAINT`)。`dxgi.dll` はデバイスのインターフェース経由で使い、インポートしない |
 | `ole32.dll`、`oleaut32.dll` | ワーカーの `CoInitializeEx`(UI と並行)、手順 7。`oleaut32` は `windows::core::Error` のエラー情報 |
 | `shell32.dll` | 手順 7(`DragAcceptFiles`)、ダイアログ |
 | `comctl32.dll` | 未保存の確認の `TaskDialogIndirect`(§7.6)。マニフェストの依存で version 6 が読み込まれる |
@@ -159,6 +168,7 @@ pettan.exe [オプション] [ファイル...]
 | レンダー | 最新のレンダリング要求を 1 つだけ保持して処理する。内部で `rayon` を使う |
 | ワーカープール | ジョブ(デコード、書き出し、検出、プレビュー生成)。2 本の専用スレッド。各スレッドで `CoInitializeEx(MULTITHREADED)` |
 | IPC 受付 + 接続ごと 2 本 | 04 §1.5 |
+| GPU デバイス | §2 手順 7 で GPU の D3D11 デバイスと D2D デバイスを作り、結果を渡して終わる。デバイスを失った後に作り直すときも同じ |
 
 UI スレッド以外から `App` に触らない。UI スレッドへは次のメッセージで知らせる。
 
@@ -168,6 +178,7 @@ UI スレッド以外から `App` に触らない。UI スレッドへは次の�
 | `WM_APP + 2` (`WM_APP_JOB_DONE`) | ジョブが完了した |
 | `WM_APP + 3` (`WM_APP_RENDER_DONE`) | レンダリング結果がある |
 | `WM_APP + 4` (`WM_APP_AFTER_FIRST_FRAME`) | §2 の手順 7 |
+| `WM_APP + 5` (`WM_APP_GPU_DEVICE`) | GPU のデバイスを作り終えた(または失敗した。§6.2) |
 
 データは `std::sync::mpsc` のチャネルで渡し、メッセージは「キューを見よ」という合図だけにする。
 受け取ったらチャネルが空になるまで取り出す。
@@ -283,12 +294,26 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 - 補間: `zoom >= 4` は最近傍(画素が四角く見える)、それ以外は線形。
 - キャンバスの範囲には、ビットマップの下に市松模様(8 DIP 角、`#3a3a3a` と `#444444`)を描く。透明部分がそこに透ける。
 - キャンバスの外はテーマの背景色(切り抜き・水平化ツールの間は §6.3)。
-- レンダーターゲットは `ID2D1HwndRenderTarget`。`D2DERR_RECREATE_TARGET` を受けたらターゲットとビットマップを作り直す。
+- レンダーターゲットは、D3D11 デバイス(`D3D11_CREATE_DEVICE_BGRA_SUPPORT`)上の D2D デバイスから作る `ID2D1DeviceContext`。
+  描画先はウィンドウのフリップモデルのスワップチェーン(`CreateSwapChainForHwnd`、`B8G8R8A8_UNORM`、バッファ 2 枚、
+  `DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL`、`DXGI_SCALING_STRETCH`、アルファ無視)の裏バッファ。`EndDraw` の後 `Present(1, 0)`。
+  Alt+Enter での全画面切り替えは `MakeWindowAssociation(DXGI_MWA_NO_ALT_ENTER)` で止める。
+- デバイスは 2 種類(§2 手順 6・7)。最初のフレームは WARP で描き、GPU のデバイスが別スレッドでできたら
+  (`WM_APP_GPU_DEVICE`)ターゲットを作り直して GPU に切り替える。GPU のデバイスを作れなければ WARP のまま使い続ける。
+  WARP のデバイスを作れないときだけ、UI スレッドで GPU のデバイスを作る。
+  1 つのウィンドウにフリップモデルのスワップチェーンは 1 つしか作れないので、新しいターゲットの前に古いものを解放する
+  (`SetTarget(None)`、スワップチェーンの解放、D3D の即時コンテキストの `ClearState` と `Flush`)。
+  D2D ファクトリはマルチスレッドで 1 つだけ作り、両方のデバイス、`--ui-snapshot` のターゲット、ジオメトリに使う(D2D は別のファクトリの資源を混ぜられない)。
+- `EndDraw` が `D2DERR_RECREATE_TARGET` を返す、`Present` が `DXGI_ERROR_DEVICE_REMOVED` か `DXGI_ERROR_DEVICE_RESET` を返す、
+  またはターゲットを作れない(サイズ変更中にデバイスを失ったときなど)ときは、デバイスを失ったとみなす。
+  ターゲット、ビットマップ、デバイスを捨て、次のフレームは WARP のデバイスで作り直す。失ったのが GPU のデバイスなら、
+  別スレッドで GPU のデバイスを作り直す。GPU のデバイスを作るのは 1 プロセスで 3 回まで(それを超えたら WARP のまま)。
 - **座標は物理ピクセルで統一する**。レンダーターゲットを作ったら `SetDpi(96.0, 96.0)` を呼び、Direct2D の単位を 1 px にする。
   DIP から px への換算(§7)は自前で行う(Direct2D にも拡大させると二重になる)。
 - ブラシやビットマップなどのデバイス依存リソースは、レンダーターゲットごとに作る
   (`--ui-snapshot` の `IWICBitmap` ターゲットには、ウィンドウ用のリソースを使い回せない)。
-- `WM_SIZE` で `Resize` し、`fit` なら倍率を計算し直して再レンダリングを要求する。
+- `WM_SIZE` で、ターゲットのビットマップを外してスワップチェーンを `ResizeBuffers` し、裏バッファを付け直す
+  (最小化で大きさが 0 のときは何もしない)。`fit` なら倍率を計算し直して再レンダリングを要求する。
 - 描画はすべて `ID2D1RenderTarget` に対して行う(`--ui-snapshot` で `IWICBitmap` のレンダーターゲットに同じ描画をするため)。
 
 ### 6.3 キャンバスの外の表示(切り抜きツールと水平化ツール)
@@ -663,10 +688,19 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
   - `full_image_ms`(`t4`): 起動時の `open_image` がすべて終わった(失敗を含む)後で、アクティブなドキュメントの最新のレンダリング要求の
     最終段階の結果(または失敗)が届いている最初のフレーム(フル解像度の画像が表示し終わった時点。仮の画像の導入前の `first_image_ms` に当たる)。
   - どちらも、そのフレームを `EndDraw` し終えた時刻。仮の画像が出ない画像(小さい、PNG など)では、`first_image_ms` は最初のレンダリング結果の時刻になる。
+  - `gpu_frame_ms`: GPU のデバイス(§6.2)で描いた最初のフレーム。GPU のデバイスを作れなかったときは省く。
+  - 次は時刻ではなく所要時間(ミリ秒)。最初のフレーム(手順 6)の内訳と、GPU のデバイスの作成(手順 7)。
+    - `d2d_factory_ms`: `D2D1CreateFactory`。
+    - `dwrite_ms`: `DWriteCreateFactory` とフォントの有無の確認。
+    - `device_ms`: WARP の D3D11 デバイスとその上の D2D デバイスの作成。
+    - `target_ms`: デバイスコンテキスト、スワップチェーン、ターゲットのビットマップの作成。
+    - `first_draw_ms`: 最初のフレームの `BeginDraw` から `EndDraw` と `Present` まで。
+    - `gpu_device_ms`: GPU の D3D11 デバイスと D2D デバイスの作成(別スレッド)。
+  JSON は、上の時点がそろい、GPU のデバイスで最初のフレームを描く(または GPU のデバイスを作れないと分かる)まで待ってから書く。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
-{"main_ms": 4.1, "instance_ms": 4.6, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 80.2, "full_image_ms": 231.0, "exe_bytes": 2310144}
+{"main_ms": 4.1, "instance_ms": 4.6, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3, "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0, "gpu_device_ms": 30.1, "exe_bytes": 2310144}
 ```
 
 - **`--script=<path>`**: 1 行 1 コマンドの JSONL(`Command` の JSON)。起動時のファイルを開き終えた後、1 行ずつ `dispatch` し、

@@ -105,7 +105,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 `Win32_System_Memory`、`Win32_System_DataExchange`、`Win32_System_Ole`、`Win32_Storage_FileSystem`、`Win32_Security`、
 `Win32_Security_Authorization`。
 ほかに、Direct2D の座標型(`Vector2`、`Matrix3x2`)に `Foundation_Numerics`、`VARIANT` / `PROPVARIANT` に `Win32_System_Variant`、
-`GetUserNameW` に `Win32_System_WindowsProgramming`、`GetSystemTimePreciseAsFileTime` に `Win32_System_SystemInformation` が要る。
+`GetUserNameW` に `Win32_System_WindowsProgramming`、`GetSystemTimePreciseAsFileTime` に `Win32_System_SystemInformation`、
+ウィンドウの D3D11 デバイスとスワップチェーン(05 §6.2)に `Win32_Graphics_Direct3D`、`Win32_Graphics_Direct3D11`、`Win32_Graphics_Dxgi` が要る。
 
 `pettan-app` の `dev-dependencies` で `pettan-core` の feature `image-codec` を有効にする。`App::dispatch` の Linux での単体テストが、
 ジョブを `ImageCrateCodec` で実行するため(`WicCodec` は Windows でしか動かない)。
@@ -248,7 +249,7 @@ jobs:
 - まだ存在しない部分に対応するジョブ・ステップは、その部分を実装する PR で足す
   (最初から全部を書いて失敗させない)。
 - `scripts/bench-startup.ps1`: `pettan.exe --bench-startup=…` を、ファイルなしと `target/assets/photo_24mp.jpg` 指定で各 10 回実行し、
-  中央値を Markdown の表で出力する(列は 05 §12 の JSON の各時刻)。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
+  中央値を Markdown の表で出力する(1 つ目の表の列は 05 §12 の JSON の各時刻、2 つ目の表の列は最初のフレームと GPU のデバイスの所要時間)。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
   `photo_24mp.jpg` が無ければ(`make-assets.ps1` ができる前)画像ありの計測は省き、その旨を出力する。
   1 回が 60 秒を超えるか、終了コードが 0 でなければ失敗にする(起動が止まったことに気づくため)。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて

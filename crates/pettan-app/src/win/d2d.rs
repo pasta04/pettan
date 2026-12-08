@@ -1,5 +1,6 @@
-//! Direct2D / DirectWrite: factories, render targets (the window's and the `--ui-snapshot`
-//! WIC bitmap) and the [`Painter`] implementation (spec 05 §1.1, §6.2, §12).
+//! Direct2D / DirectWrite: factories, devices, render targets (the window's and the
+//! `--ui-snapshot` WIC bitmap) and the [`Painter`] implementation (spec 05 §1.1, §2, §6.2,
+//! §12).
 
 use crate::renderer::RenderedView;
 use crate::ui::{theme, Color, Painter, TextAlign, TextStyle};
@@ -8,21 +9,50 @@ use pettan_core::codec::{Codec, EncodeBuffer, EncodeOptions, EncodePixel, FileFo
 use pettan_core::geom::{Point, Rect, Size};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver};
+use std::time::Instant;
 use windows::core::{Interface, Result, HSTRING};
 use windows::Foundation::Numerics::{Matrix3x2, Vector2};
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_POINTER, HMODULE, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
+};
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_ALPHA_MODE_IGNORE, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIAdapter, IDXGIDevice, IDXGIFactory2, IDXGISurface, IDXGISwapChain1, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_STRETCH,
+    DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+    DXGI_USAGE_RENDER_TARGET_OUTPUT,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapCacheOnLoad, WICRect,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
+fn ms_since(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+/// How long [`Graphics::new`] took, for `--bench-startup` (spec 05 §12).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GraphicsTimes {
+    pub d2d_factory_ms: f64,
+    /// The DirectWrite factory and the font lookup.
+    pub dwrite_ms: f64,
+}
+
 /// Device-independent resources, created at the first `WM_PAINT` (spec 05 §2 step 6).
 pub struct Graphics {
-    d2d: ID2D1Factory,
+    /// Multi-threaded: the hardware device is made from it on another thread while the UI
+    /// thread draws with the WARP one (spec 05 §2 step 7, §6.2). Every target and geometry
+    /// comes from this one factory, as Direct2D requires.
+    d2d: ID2D1Factory1,
     dwrite: IDWriteFactory,
     family: HSTRING,
     /// Text formats by (pixel size, alignment); sizes change with the DPI.
@@ -30,24 +60,33 @@ pub struct Graphics {
 }
 
 impl Graphics {
-    pub fn new() -> Result<Graphics> {
-        // SAFETY: plain factory constructors; the returned interfaces own their references.
-        let (d2d, dwrite) = unsafe {
-            let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            (d2d, dwrite)
-        };
+    pub fn new() -> Result<(Graphics, GraphicsTimes)> {
+        let t = Instant::now();
+        // SAFETY: plain factory constructor; the returned interface owns its reference.
+        let d2d: ID2D1Factory1 = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, None)? };
+        let d2d_factory_ms = ms_since(t);
+        let t = Instant::now();
+        // SAFETY: as above.
+        let dwrite: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
         let family = if font_exists(&dwrite, theme::FONT_FAMILY) {
             theme::FONT_FAMILY
         } else {
             theme::FONT_FALLBACK
         };
-        Ok(Graphics {
+        let dwrite_ms = ms_since(t);
+        let g = Graphics {
             d2d,
             dwrite,
             family: HSTRING::from(family),
             formats: HashMap::new(),
-        })
+        };
+        Ok((
+            g,
+            GraphicsTimes {
+                d2d_factory_ms,
+                dwrite_ms,
+            },
+        ))
     }
 
     fn format(&mut self, style: TextStyle) -> Result<IDWriteTextFormat> {
@@ -203,39 +242,202 @@ impl Surface {
     }
 }
 
-/// The window's render target.
+/// Which Direct3D driver a [`Device`] runs on (spec 05 §6.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceKind {
+    /// The software rasteriser: quick to create (no GPU driver is loaded), used for the
+    /// first frame.
+    Warp,
+    /// The GPU: initialising its driver can take hundreds of milliseconds (issue #5), so it
+    /// is created on another thread after the first frame.
+    Hardware,
+}
+
+/// A Direct3D 11 device and the Direct2D device on it.
+pub struct Device {
+    d3d: ID3D11Device,
+    d2d: ID2D1Device,
+    pub kind: DeviceKind,
+}
+
+impl Device {
+    pub fn new(g: &Graphics, kind: DeviceKind) -> Result<Device> {
+        create_device(&g.d2d, kind)
+    }
+}
+
+fn create_device(factory: &ID2D1Factory1, kind: DeviceKind) -> Result<Device> {
+    let driver = match kind {
+        DeviceKind::Warp => D3D_DRIVER_TYPE_WARP,
+        DeviceKind::Hardware => D3D_DRIVER_TYPE_HARDWARE,
+    };
+    // SAFETY: the out-pointer points to a live local; BGRA support is what Direct2D needs.
+    unsafe {
+        let mut d3d = None;
+        D3D11CreateDevice(
+            None::<&IDXGIAdapter>,
+            driver,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut d3d),
+            None,
+            None,
+        )?;
+        let d3d: ID3D11Device = d3d.ok_or_else(|| windows::core::Error::from_hresult(E_POINTER))?;
+        let dxgi: IDXGIDevice = d3d.cast()?;
+        let d2d = factory.CreateDevice(&dxgi)?;
+        Ok(Device { d3d, d2d, kind })
+    }
+}
+
+/// The hardware device made on another thread, with how long that took (ms).
+pub type HardwareResult = std::result::Result<(Device, f64), String>;
+
+/// Starts creating the hardware device on its own thread (spec 05 §2 step 7). `done` is
+/// called on that thread once the result is in the returned channel.
+pub fn spawn_hardware_device(
+    g: &Graphics,
+    done: impl FnOnce() + Send + 'static,
+) -> std::io::Result<Receiver<HardwareResult>> {
+    let factory = g.d2d.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("gpu-device".into())
+        .spawn(move || {
+            let t = Instant::now();
+            let r = create_device(&factory, DeviceKind::Hardware)
+                .map(|d| (d, ms_since(t)))
+                .map_err(|e| e.message());
+            drop(factory);
+            let _ = tx.send(r);
+            done();
+        })?;
+    Ok(rx)
+}
+
+/// The window's render target: a device context drawing into a flip-model swap chain.
 pub struct WindowTarget {
-    hwnd_target: ID2D1HwndRenderTarget,
+    dc: ID2D1DeviceContext,
+    /// `None` only while being dropped.
+    swap: Option<IDXGISwapChain1>,
+    d3d: ID3D11Device,
     surface: Surface,
+    pub kind: DeviceKind,
+}
+
+fn bind_back_buffer(dc: &ID2D1DeviceContext, swap: &IDXGISwapChain1) -> Result<()> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_IGNORE,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        ..Default::default()
+    };
+    // SAFETY: the property struct lives across the call; the bitmap holds the buffer.
+    unsafe {
+        let buffer: IDXGISurface = swap.GetBuffer(0)?;
+        let bitmap = dc.CreateBitmapFromDxgiSurface(&buffer, Some(&props))?;
+        dc.SetTarget(&bitmap);
+    }
+    Ok(())
 }
 
 impl WindowTarget {
-    pub fn new(g: &Graphics, hwnd: HWND, width: u32, height: u32) -> Result<WindowTarget> {
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd,
-            pixelSize: D2D_SIZE_U { width, height },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+    pub fn new(device: &Device, hwnd: HWND, width: u32, height: u32) -> Result<WindowTarget> {
+        let desc = DXGI_SWAP_CHAIN_DESC1 {
+            Width: width.max(1),
+            Height: height.max(1),
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: 2,
+            Scaling: DXGI_SCALING_STRETCH,
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+            AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+            ..Default::default()
         };
-        // SAFETY: the property structs live across the call.
-        let hwnd_target = unsafe { g.d2d.CreateHwndRenderTarget(&target_properties(), &hwnd_props)? };
-        let surface = Surface::new(hwnd_target.cast()?)?;
-        Ok(WindowTarget { hwnd_target, surface })
+        // SAFETY: COM calls on live interfaces; the description lives across the call.
+        let (dc, swap) = unsafe {
+            let dc = device.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let dxgi: IDXGIDevice = device.d3d.cast()?;
+            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+            let swap = factory.CreateSwapChainForHwnd(&device.d3d, hwnd, &desc, None, None)?;
+            // Alt+Enter must not switch to exclusive full screen.
+            let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+            (dc, swap)
+        };
+        bind_back_buffer(&dc, &swap)?;
+        let surface = Surface::new(dc.cast()?)?;
+        Ok(WindowTarget {
+            dc,
+            swap: Some(swap),
+            d3d: device.d3d.clone(),
+            surface,
+            kind: device.kind,
+        })
     }
 
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
-        // SAFETY: valid size struct.
-        unsafe { self.hwnd_target.Resize(&D2D_SIZE_U { width, height }) }
+        // Minimised: keep the buffers, nothing is shown.
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let Some(swap) = &self.swap else {
+            return Ok(());
+        };
+        // SAFETY: the target bitmap, the only reference to the back buffer, is released
+        // before ResizeBuffers, as DXGI requires.
+        unsafe {
+            self.dc.SetTarget(None);
+            swap.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+        }
+        bind_back_buffer(&self.dc, swap)
     }
 
-    /// Draws one frame with `f`; `image` is what `draw_canvas_bitmap` shows. Returns
-    /// `Ok(false)` when the target was lost and must be recreated.
+    /// Draws one frame with `f` and presents it; `image` is what `draw_canvas_bitmap`
+    /// shows. Returns `Ok(false)` when the device was lost and must be recreated.
     pub fn draw(
         &mut self,
         g: &mut Graphics,
         image: Option<&RenderedView>,
         f: impl FnOnce(&mut dyn Painter),
     ) -> Result<bool> {
-        self.surface.draw(g, image, f)
+        if !self.surface.draw(g, image, f)? {
+            return Ok(false);
+        }
+        let Some(swap) = &self.swap else {
+            return Ok(false);
+        };
+        // Sync interval 1, like the HWND render target before: no frames faster than the
+        // display refreshes.
+        // SAFETY: plain call on a live swap chain.
+        let hr = unsafe { swap.Present(1, DXGI_PRESENT(0)) };
+        if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
+            return Ok(false);
+        }
+        hr.ok().map(|()| true)
+    }
+}
+
+impl Drop for WindowTarget {
+    fn drop(&mut self) {
+        // A window has one flip-model swap chain at a time, and Direct3D destroys objects
+        // lazily: really release this one before another is made for the window (switching
+        // from WARP to the hardware device, or after a device loss).
+        // SAFETY: plain calls on live interfaces.
+        unsafe {
+            self.dc.SetTarget(None);
+            self.swap = None;
+            if let Ok(ctx) = self.d3d.GetImmediateContext() {
+                ctx.ClearState();
+                ctx.Flush();
+            }
+        }
     }
 }
 
@@ -358,11 +560,11 @@ impl D2dPainter<'_> {
         self.brush
     }
 
-    fn path(&self, points: &[Point]) -> Option<ID2D1PathGeometry> {
+    fn path(&self, points: &[Point]) -> Option<ID2D1PathGeometry1> {
         self.figure(points, true)
     }
 
-    fn figure(&self, points: &[Point], closed: bool) -> Option<ID2D1PathGeometry> {
+    fn figure(&self, points: &[Point], closed: bool) -> Option<ID2D1PathGeometry1> {
         let (first, rest) = points.split_first()?;
         // SAFETY: the sink is closed before the geometry is used.
         unsafe {

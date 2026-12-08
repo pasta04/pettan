@@ -39,30 +39,42 @@ function Get-Median($values) {
     return "{0:N1}" -f $v
 }
 
-function Format-Row([string] $label, $results) {
-    $main = Get-Median ($results | ForEach-Object { $_.main_ms })
-    $inst = Get-Median ($results | ForEach-Object { $_.instance_ms })
-    $shown = Get-Median ($results | ForEach-Object { $_.window_shown_ms })
-    $frame = Get-Median ($results | ForEach-Object { $_.first_frame_ms })
-    $image = Get-Median ($results | ForEach-Object { $_.first_image_ms })
-    $full = Get-Median ($results | ForEach-Object { $_.full_image_ms })
-    return "| $label | $main | $inst | $shown | $frame | $image | $full |"
+# Points in time since process start, then durations of the parts of the first frame and of
+# the GPU device creation (spec 05 §12).
+$timeKeys = @("main_ms", "instance_ms", "window_shown_ms", "first_frame_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
+$partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "gpu_device_ms")
+
+function Format-Header([string[]] $keys) {
+    return @(
+        "| 条件 | " + ($keys -join " | ") + " |",
+        "|------|" + (($keys | ForEach-Object { "---:" }) -join "|") + "|"
+    )
 }
 
-$empty = Invoke-Bench @()
-$lines = @(
-    "## 起動時間(中央値、各 $runs 回、ミリ秒)",
-    "",
-    "| 条件 | main_ms | instance_ms | window_shown_ms | first_frame_ms | first_image_ms | full_image_ms |",
-    "|------|--------:|------------:|----------------:|---------------:|---------------:|--------------:|",
-    (Format-Row "ファイルなし" $empty)
-)
-if (Test-Path $photo) {
-    $withPhoto = Invoke-Bench @($photo)
-    $lines += Format-Row "photo_24mp.jpg" $withPhoto
+function Format-Row([string] $label, $results, [string[]] $keys) {
+    $cells = foreach ($k in $keys) { Get-Median ($results | ForEach-Object { $_.$k }) }
+    return "| $label | " + ($cells -join " | ") + " |"
 }
+
+$sets = @(@{ Label = "ファイルなし"; Results = (Invoke-Bench @()) })
+if (Test-Path $photo) {
+    $sets += @{ Label = "photo_24mp.jpg"; Results = (Invoke-Bench @($photo)) }
+}
+$empty = $sets[0].Results
+
+$lines = @("## 起動時間(中央値、各 $runs 回、ミリ秒)", "")
+$lines += Format-Header $timeKeys
+foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $timeKeys }
 $lines += ""
-$lines += "first_image_ms は画像の内容(縮小デコードの仮の画像)を最初に描いた時点、full_image_ms はフル解像度の表示が終わった時点(spec 05 §12)。"
+$lines += "first_image_ms は画像の内容(縮小デコードの仮の画像)を最初に描いた時点、full_image_ms はフル解像度の表示が終わった時点、"
+$lines += "gpu_frame_ms は GPU のデバイスで最初に描いた時点(spec 05 §12)。最初のフレームは WARP で描く。"
+$lines += ""
+$lines += "### 内訳(所要時間の中央値、ミリ秒)"
+$lines += ""
+$lines += Format-Header $partKeys
+foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $partKeys }
+$lines += ""
+$lines += "d2d_factory_ms から first_draw_ms までが最初のフレーム(手順 6)の内訳、gpu_device_ms は別スレッドでの GPU のデバイスの作成(手順 7)。"
 $lines += ""
 if (-not (Test-Path $photo)) {
     $lines += "target/assets/photo_24mp.jpg が無いため、画像ありの計測は省略しました。"

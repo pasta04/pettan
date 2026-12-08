@@ -11,7 +11,7 @@ use crate::renderer::{RenderResult, RenderThread};
 use crate::script::{Script, ScriptStatus};
 use crate::ui::input::{AfterExport, Effect, Input, Key, Modifiers, MouseButton, SaveRequest};
 use crate::ui::{self, theme, Scale};
-use crate::win::d2d::{self, Graphics, WindowTarget};
+use crate::win::d2d::{self, Device, DeviceKind, Graphics, HardwareResult, WindowTarget};
 use crate::win::wic::WicCodec;
 use crate::win::{clipboard, dialog, menu, pipe, sys};
 use pettan_core::command::{Command, NewLayerKind};
@@ -20,7 +20,7 @@ use pettan_core::history::Origin;
 use pettan_core::model::DocId;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
@@ -44,11 +44,15 @@ pub const WM_APP_REQUEST: u32 = WM_APP + 1;
 pub const WM_APP_JOB_DONE: u32 = WM_APP + 2;
 pub const WM_APP_RENDER_DONE: u32 = WM_APP + 3;
 pub const WM_APP_AFTER_FIRST_FRAME: u32 = WM_APP + 4;
+pub const WM_APP_GPU_DEVICE: u32 = WM_APP + 5;
 
 const TOAST_TIMER: usize = 1;
 /// A throttled control-API `state` notification is due (spec 04 §5.2).
 const STATE_TIMER: usize = 2;
 const WORKER_THREADS: usize = 2;
+/// Times the hardware device is created per process: once after the first frame and again
+/// after device losses. Past that the window stays on WARP (spec 05 §6.2).
+const MAX_GPU_ATTEMPTS: u32 = 3;
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 /// `WM_MOUSELEAVE` (defined in the Controls feature, which is not worth pulling in).
 const WM_MOUSELEAVE: u32 = 0x02a3;
@@ -63,9 +67,21 @@ struct Bench {
     times: StartupTimes,
     /// Files were given: wait for them before recording `first_image_ms` / `full_image_ms`.
     wait_images: bool,
+    /// The hardware device was used for a frame, or will not be (spec 05 §12 `gpu_frame_ms`).
+    gpu_settled: bool,
     /// The opens finished; the next frame that shows the final render result is `t4`.
     images_done: bool,
     written: bool,
+}
+
+/// The hardware device made on another thread after the first frame (spec 05 §2 step 7).
+enum Gpu {
+    /// Not started (before the first frame, or after a device loss).
+    Idle,
+    /// Being created; `WM_APP_GPU_DEVICE` says the result is in the channel.
+    Pending(Receiver<HardwareResult>),
+    /// In use, or given up on (the window stays on WARP).
+    Done,
 }
 
 /// `--script` / `--ui-snapshot` bookkeeping (spec 05 §12).
@@ -88,7 +104,11 @@ struct Shell {
     pipe_server: Option<pipe::Server>,
     hub: StateHub,
     graphics: Option<Graphics>,
+    /// The device `target` draws with: WARP for the first frame, then the hardware one.
+    device: Option<Device>,
     target: Option<WindowTarget>,
+    gpu: Gpu,
+    gpu_attempts: u32,
     scale: Scale,
     client: (u32, u32),
     first_frame: bool,
@@ -343,6 +363,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         path,
         times: StartupTimes::default(),
         wait_images: !args.files.is_empty(),
+        gpu_settled: false,
         images_done: false,
         written: false,
     });
@@ -364,7 +385,10 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         pipe_server: None,
         hub: StateHub::default(),
         graphics: None,
+        device: None,
         target: None,
+        gpu: Gpu::Idle,
+        gpu_attempts: 0,
         scale: window_scale(hwnd),
         client: client_size(hwnd),
         first_frame: false,
@@ -513,28 +537,30 @@ impl Shell {
         let no_document = self.app.session.active.is_none();
         let scale = self.scale;
         if self.graphics.is_none() {
-            let g =
+            let (g, times) =
                 Graphics::new().map_err(|e| format!("Direct2D を初期化できませんでした: {}", e.message()))?;
+            if let Some(b) = &mut self.bench {
+                b.times.d2d_factory_ms = Some(times.d2d_factory_ms);
+                b.times.dwrite_ms = Some(times.dwrite_ms);
+            }
             self.graphics = Some(g);
         }
-        let g = self.graphics.as_mut().expect("just created");
         if self.target.is_none() {
-            let t = WindowTarget::new(g, self.hwnd, self.client.0, self.client.1)
-                .map_err(|e| format!("描画先を作れませんでした: {}", e.message()))?;
-            self.target = Some(t);
+            self.create_target()?;
         }
+        let g = self.graphics.as_mut().expect("just created");
         let target = self.target.as_mut().expect("just created");
+        let kind = target.kind;
         let image = self.app.shown_image().cloned();
         let mut painted = None;
+        let started = Instant::now();
         let drawn = target
             .draw(g, image.as_deref(), |p| {
                 painted = Some(ui::paint_frame(p, &layout, scale, &model));
             })
             .map_err(|e| format!("描画に失敗しました: {}", e.message()))?;
         if !drawn {
-            // Device lost: recreate on the next frame (spec 05 §6.2).
-            self.target = None;
-            invalidate(self.hwnd);
+            self.device_lost();
             return Ok(());
         }
         if let Some(p) = painted {
@@ -544,11 +570,16 @@ impl Shell {
         if !self.first_frame {
             self.first_frame = true;
             if let Some(b) = &mut self.bench {
+                b.times.first_draw_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                 b.times.first_frame_ms = Some(sys::ms_since_process_start());
             }
             post(self.hwnd, WM_APP_AFTER_FIRST_FRAME);
         }
         if let Some(b) = &mut self.bench {
+            if kind == DeviceKind::Hardware && b.times.gpu_frame_ms.is_none() {
+                b.times.gpu_frame_ms = Some(sys::ms_since_process_start());
+                b.gpu_settled = true;
+            }
             if b.wait_images {
                 let now = sys::ms_since_process_start();
                 // Step 8: the first frame with image content (the preview, spec 05 §9.4), or,
@@ -566,6 +597,112 @@ impl Shell {
         Ok(())
     }
 
+    /// A target for the current device: WARP unless the hardware device has arrived (spec
+    /// 05 §6.2). A device whose target cannot be made (e.g. removed while the window was
+    /// resized) is treated as lost.
+    fn create_target(&mut self) -> std::result::Result<(), String> {
+        let (w, h) = self.client;
+        if let Some(device) = &self.device {
+            match WindowTarget::new(device, self.hwnd, w, h) {
+                Ok(t) => {
+                    self.target = Some(t);
+                    return Ok(());
+                }
+                Err(_) => self.device_lost(),
+            }
+        }
+        let g = self.graphics.as_ref().ok_or("Direct2D が初期化されていません")?;
+        let started = Instant::now();
+        // WARP needs no GPU driver; the hardware device is only the fallback here.
+        let device = Device::new(g, DeviceKind::Warp)
+            .or_else(|_| Device::new(g, DeviceKind::Hardware))
+            .map_err(|e| format!("Direct3D のデバイスを作れませんでした: {}", e.message()))?;
+        let device_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        let target = WindowTarget::new(&device, self.hwnd, w, h)
+            .map_err(|e| format!("描画先を作れませんでした: {}", e.message()))?;
+        let target_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(b) = &mut self.bench {
+            if !self.first_frame {
+                b.times.device_ms = Some(device_ms);
+                b.times.target_ms = Some(target_ms);
+            }
+        }
+        self.device = Some(device);
+        self.target = Some(target);
+        Ok(())
+    }
+
+    /// `D2DERR_RECREATE_TARGET` or a removed device: the next frame starts again on WARP,
+    /// and a lost hardware device is created again on another thread (spec 05 §6.2).
+    fn device_lost(&mut self) {
+        let was_hardware = self
+            .device
+            .as_ref()
+            .is_some_and(|d| d.kind == DeviceKind::Hardware);
+        // The target first: it must release its swap chain before the device goes.
+        self.target = None;
+        self.device = None;
+        if was_hardware && matches!(self.gpu, Gpu::Done) {
+            self.gpu = Gpu::Idle;
+            self.start_gpu();
+        }
+        invalidate(self.hwnd);
+    }
+
+    /// Step 7: start creating the hardware device on another thread.
+    fn start_gpu(&mut self) {
+        if !matches!(self.gpu, Gpu::Idle) {
+            return;
+        }
+        let Some(g) = &self.graphics else { return };
+        if self.gpu_attempts >= MAX_GPU_ATTEMPTS {
+            self.gpu = Gpu::Done;
+            self.settle_gpu_bench();
+            return;
+        }
+        self.gpu_attempts += 1;
+        let notify = self.hwnd.0 as usize;
+        match d2d::spawn_hardware_device(g, move || post(HWND(notify as *mut _), WM_APP_GPU_DEVICE)) {
+            Ok(rx) => self.gpu = Gpu::Pending(rx),
+            Err(_) => {
+                self.gpu = Gpu::Done;
+                self.settle_gpu_bench();
+            }
+        }
+    }
+
+    /// `WM_APP_GPU_DEVICE`: switch the window to the hardware device, or stay on WARP if it
+    /// could not be created.
+    fn gpu_device_ready(&mut self) {
+        let Gpu::Pending(rx) = &self.gpu else { return };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(String::new()),
+        };
+        self.gpu = Gpu::Done;
+        match result {
+            Ok((device, ms)) => {
+                if let Some(b) = &mut self.bench {
+                    b.times.gpu_device_ms.get_or_insert(ms);
+                }
+                // The WARP target first: one swap chain per window.
+                self.target = None;
+                self.device = Some(device);
+                invalidate(self.hwnd);
+            }
+            Err(_) => self.settle_gpu_bench(),
+        }
+    }
+
+    fn settle_gpu_bench(&mut self) {
+        if let Some(b) = &mut self.bench {
+            b.gpu_settled = true;
+        }
+        self.finish_bench_if_done();
+    }
+
     fn check_images_done(&mut self) {
         let pending = !self.app.pending_opens().is_empty();
         if let Some(b) = &mut self.bench {
@@ -579,6 +716,7 @@ impl Shell {
     fn finish_bench_if_done(&mut self) {
         let Some(b) = &mut self.bench else { return };
         let done = b.times.first_frame_ms.is_some()
+            && b.gpu_settled
             && (!b.wait_images || (b.times.first_image_ms.is_some() && b.times.full_image_ms.is_some()));
         if !done || b.written {
             return;
@@ -1203,11 +1341,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_APP_JOB_DONE => with_shell(|s| s.drain_jobs()).is_some(),
         WM_APP_REQUEST => with_shell(|s| s.drain_requests()).is_some(),
         WM_APP_RENDER_DONE => with_shell(|s| s.drain_renders()).is_some(),
+        WM_APP_GPU_DEVICE => with_shell(|s| s.gpu_device_ready()).is_some(),
         WM_APP_AFTER_FIRST_FRAME => {
             // Step 7.
             sys::com_init_sta();
             with_shell(|s| {
                 s.start_pipe_server();
+                s.start_gpu();
                 // Starts `--script`, which waits for the first frame (see advance_test_run).
                 s.flush();
             });
