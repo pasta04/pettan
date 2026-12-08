@@ -10,6 +10,7 @@ pub mod instance;
 pub mod jobs;
 pub mod ui;
 pub mod view;
+pub mod wic;
 
 #[cfg(windows)]
 pub mod win;

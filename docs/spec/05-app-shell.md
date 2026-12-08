@@ -463,7 +463,12 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
    (形式ごとのパスを自前で持たない)。取得できなければ 1。1 以外なら `IWICBitmapFlipRotator` で向きを適用する。
    RAW と HEIC のデコーダーは向きを適用済みの画像を返すことがあるので、二重に回らないか T4-5 で実ファイルを使って確かめる。
 4. `CopyPixels` で `Image` のバッファに読む(大きな画像は 1024 行ずつ)。
-5. DPI は `GetResolution`(0 や異常値は 96)。ICC は `GetColorContexts` で最初のプロファイルのバイト列。
+   ただし向きを適用する場合は 1 回で読む(回転する `IWICBitmapFlipRotator` は呼び出しのたびに元画像全体を読むため)。
+5. DPI は `GetResolution`(有限で 1〜100000 の範囲にない値は 96)。向きが 90 度・270 度の回転を含むときは縦横の DPI を入れ替える。
+   ICC は `GetColorContexts` で最初のプロファイルのバイト列。
+- フォルダを指定されたら `invalid_argument`。存在しないファイルは `not_found`(`std::fs` で先に確かめる)。
+- 個数・長さを問い合わせる呼び出し(`GetColorContexts`、`GetProfileBytes`、`GetFileExtensions`)は、
+  バッファに NULL を渡す(`windows` クレートのスライス版の関数は空のスライスでも NULL でないポインタを渡すので、vtable を直接呼ぶ)。
 
 ### 9.2 エンコード
 
