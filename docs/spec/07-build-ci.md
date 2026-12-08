@@ -64,7 +64,11 @@ opt-level = 2
   ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
   `#[cfg(windows)]` の外に置き、Linux でもテストする。
 - `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
-  `CARGO_CFG_WINDOWS` が設定されているときだけマニフェストを埋め込む。
+  Windows 上でビルドし、かつ `CARGO_CFG_WINDOWS` が設定されているときだけ、リソース(マニフェスト、アイコン、
+  バージョン情報)を `embed-resource` で埋め込む。`.rc` とマニフェストは `build.rs` が `OUT_DIR` に書き出し、版は
+  `CARGO_PKG_VERSION` から取る。`rc.exe` は Windows SDK にしか無いので、Linux からの型チェック(clippy)では埋め込まない。
+  アイコン `crates/pettan-app/res/pettan.ico` は Stream Deck プラグインのアイコンと同じ絵で、
+  `streamdeck/scripts/icons.mjs`(`npm run icons`)が生成する。
 - MSVC の CRT を静的リンクする: `.cargo/config.toml` に
 
 ```toml
@@ -85,7 +89,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 | `image`(`default-features = false`、`jpeg`・`png`・`tiff`) | core(feature `image-codec`) | テストとヘッドレス用のコーデック |
 | (依存なし) | core(feature `synth`) | 合成スキャン画像の生成(03 §6)。テスト、ヘッドレス、e2e が使う |
 | `windows` | app、mcp、e2e | Win32 / COM。必要な feature だけ有効にする |
-| `embed-manifest` | app(build-dependencies) | マニフェストの埋め込み(`rc.exe` 不要) |
+| `embed-resource` | app(Windows ホストの build-dependencies) | マニフェスト、アイコン、バージョン情報の埋め込み(`rc.exe` を使う) |
 | `criterion` | core(dev) | ベンチ |
 
 使わないもの: 非同期ランタイム(`tokio` など)、HTTP、GUI フレームワーク、ログフレームワーク。

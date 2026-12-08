@@ -1,16 +1,99 @@
-use embed_manifest::manifest::{DpiAwareness, Setting, SupportedOS};
-use embed_manifest::{embed_manifest, new_manifest};
+//! Embeds the application manifest, the icon and the version information (spec 07 §7).
+//!
+//! `cfg(windows)` here is the *host*: rc.exe is only available when building on Windows.
+//! The CI and release builds run on Windows; a Linux cross-check (clippy) skips this.
 
 fn main() {
-    // Only Windows targets get a manifest; on other hosts the crate builds a stub binary.
-    if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        embed_manifest(
-            new_manifest("Pettan.App")
-                .dpi_awareness(DpiAwareness::PerMonitorV2)
-                .long_path_aware(Setting::Enabled)
-                .supported_os(SupportedOS::Windows10..=SupportedOS::Windows10),
-        )
-        .expect("unable to embed manifest");
-    }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=res/pettan.ico");
+    #[cfg(windows)]
+    {
+        if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
+            windows_resources();
+        }
+    }
+}
+
+#[cfg(windows)]
+fn windows_resources() {
+    use std::path::PathBuf;
+
+    let version = std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
+    let mut parts: Vec<u16> = version
+        .split(['.', '-', '+'])
+        .take(3)
+        .map(|p| p.parse().unwrap_or(0))
+        .collect();
+    parts.resize(4, 0);
+    let [a, b, c, d] = [parts[0], parts[1], parts[2], parts[3]];
+
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let res = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR")).join("res");
+
+    // Same settings as before (per-monitor v2 DPI, long paths, UTF-8 code page, common controls 6).
+    let manifest = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3" manifestVersion="1.0">
+  <assemblyIdentity name="Pettan.App" type="win32" version="{a}.{b}.{c}.{d}"/>
+  <dependency><dependentAssembly>
+    <assemblyIdentity language="*" name="Microsoft.Windows.Common-Controls" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" type="win32" version="6.0.0.0"/>
+  </dependentAssembly></dependency>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1"><application>
+    <maxversiontested Id="10.0.18362.1"/>
+    <supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/>
+  </application></compatibility>
+  <asmv3:application><asmv3:windowsSettings>
+    <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+    <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">permonitorv2,permonitor</dpiAwareness>
+    <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    <printerDriverIsolation xmlns="http://schemas.microsoft.com/SMI/2011/WindowsSettings">true</printerDriverIsolation>
+  </asmv3:windowsSettings></asmv3:application>
+  <asmv3:trustInfo><asmv3:security><asmv3:requestedPrivileges>
+    <asmv3:requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+  </asmv3:requestedPrivileges></asmv3:security></asmv3:trustInfo>
+</assembly>
+"#
+    );
+    std::fs::write(out.join("pettan.manifest"), manifest).expect("write manifest");
+
+    let rc_path = |p: PathBuf| p.display().to_string().replace('\\', "\\\\");
+    // The version strings include Japanese: tell rc.exe the script is UTF-8.
+    let rc = format!(
+        r#"#pragma code_page(65001)
+1 ICON "{icon}"
+1 24 "{manifest}"
+1 VERSIONINFO
+FILEVERSION {a},{b},{c},{d}
+PRODUCTVERSION {a},{b},{c},{d}
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "041104B0"
+    BEGIN
+      VALUE "CompanyName", "pasta04"
+      VALUE "FileDescription", "pettan 画像エディター"
+      VALUE "FileVersion", "{version}"
+      VALUE "InternalName", "pettan"
+      VALUE "OriginalFilename", "pettan.exe"
+      VALUE "ProductName", "pettan"
+      VALUE "ProductVersion", "{version}"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x411, 1200
+  END
+END
+"#,
+        icon = rc_path(res.join("pettan.ico")),
+        manifest = rc_path(out.join("pettan.manifest")),
+    );
+    let rc_file = out.join("pettan.rc");
+    std::fs::write(&rc_file, rc).expect("write rc");
+    embed_resource::compile(&rc_file, embed_resource::NONE)
+        .manifest_required()
+        .expect("リソースを埋め込めません。Windows SDK(rc.exe)が入っているか確かめてください。");
 }
