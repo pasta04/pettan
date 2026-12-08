@@ -70,6 +70,23 @@ pub fn extension_list_contains(list: &str, ext: &str) -> bool {
         .any(|e| !e.is_empty() && e.eq_ignore_ascii_case(ext))
 }
 
+/// The pattern of the open dialog's "画像ファイル" filter ("*.bmp;*.jpg;…") from the
+/// decoders' extension lists, sorted and without duplicates (spec 05 §7.6).
+pub fn image_filter_pattern(lists: &[String]) -> String {
+    let mut exts: Vec<String> = lists
+        .iter()
+        .flat_map(|l| l.split([',', ';']))
+        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()))
+        .collect();
+    exts.sort();
+    exts.dedup();
+    exts.iter()
+        .map(|e| format!("*.{e}"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// What a source pixel format holds, as far as the conversion target is concerned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
@@ -284,6 +301,21 @@ mod tests {
         assert!(extension_list_contains(".HEIC, .heif", "heic"));
         assert!(!extension_list_contains(".jpeg,.jpg", "jp"));
         assert!(!extension_list_contains("", "heic"));
+    }
+
+    #[test]
+    fn open_dialog_filter() {
+        let lists = vec![
+            ".jpeg,.jpe,.jpg".to_string(),
+            ".PNG".into(),
+            ".jpg; .tif,.tiff".into(),
+            "".into(),
+        ];
+        assert_eq!(
+            image_filter_pattern(&lists),
+            "*.jpe;*.jpeg;*.jpg;*.png;*.tif;*.tiff"
+        );
+        assert_eq!(image_filter_pattern(&[]), "");
     }
 
     #[test]

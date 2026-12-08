@@ -1,29 +1,34 @@
 //! The main window, its message loop and the UI-thread state (spec 05 §2 steps 3–8, §3,
-//! §6.2, §7). Only Win32 plumbing lives here: what to draw and how to react is decided by
-//! `App` and `ui`.
+//! §6.2, §7, §12). Only Win32 plumbing lives here: what to draw and how to react is decided
+//! by `App` and `ui`.
 
 use crate::app::{App, Request};
 use crate::args::Args;
 use crate::bench::StartupTimes;
 use crate::jobs::{JobDone, WorkerPool};
-use crate::ui::{self, theme, Layout, Scale};
-use crate::win::d2d::{Graphics, WindowTarget};
-use crate::win::sys;
+use crate::renderer::{RenderResult, RenderThread};
+use crate::script::{Script, ScriptStatus};
+use crate::ui::input::{Effect, Input, Key, Modifiers, MouseButton};
+use crate::ui::{self, theme, Scale};
+use crate::win::d2d::{self, Graphics, WindowTarget};
 use crate::win::wic::WicCodec;
+use crate::win::{dialog, sys};
 use pettan_core::command::{Command, NewLayerKind};
-use pettan_core::geom::Size;
+use pettan_core::geom::{Point, Size};
 use pettan_core::history::Origin;
-use std::cell::RefCell;
-use std::path::PathBuf;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{BeginPaint, CreateSolidBrush, EndPaint, InvalidateRect, PAINTSTRUCT};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateSolidBrush, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,6 +43,10 @@ pub const WM_APP_AFTER_FIRST_FRAME: u32 = WM_APP + 4;
 const TOAST_TIMER: usize = 1;
 const WORKER_THREADS: usize = 2;
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
+/// `WM_MOUSELEAVE` (defined in the Controls feature, which is not worth pulling in).
+const WM_MOUSELEAVE: u32 = 0x02a3;
+/// One wheel notch (`WHEEL_DELTA`).
+const WHEEL_DELTA_F: f64 = 120.0;
 
 /// `--bench-startup` bookkeeping (spec 05 §12).
 struct Bench {
@@ -45,9 +54,16 @@ struct Bench {
     times: StartupTimes,
     /// Files were given: wait for them before recording `first_image_ms`.
     wait_images: bool,
-    /// The opens finished; the next frame shows them.
+    /// The opens finished; the next frame that shows the render result is `t3`.
     images_done: bool,
     written: bool,
+}
+
+/// `--script` / `--ui-snapshot` bookkeeping (spec 05 §12).
+struct TestRun {
+    script: Option<(Script, PathBuf)>,
+    script_done: bool,
+    snapshot: Option<PathBuf>,
 }
 
 /// Everything the UI thread owns. Lives in [`SHELL`] for the duration of [`run`].
@@ -55,6 +71,7 @@ struct Shell {
     hwnd: HWND,
     app: App,
     jobs: Receiver<JobDone>,
+    renders: Receiver<RenderResult>,
     requests: Receiver<Request>,
     graphics: Option<Graphics>,
     target: Option<WindowTarget>,
@@ -64,13 +81,20 @@ struct Shell {
     /// Open modal dialogs (spec 05 §4.1); `WM_APP_*` queues are left alone while > 0.
     modal_depth: u32,
     toast_timer_serial: u64,
+    /// `WM_MOUSELEAVE` has been requested for the current hover.
+    tracking_mouse: bool,
+    /// Pattern of the open dialog's image filter, enumerated on first use (spec 05 §7.6).
+    image_filter: Option<String>,
     bench: Option<Bench>,
+    test: Option<TestRun>,
     exit_code: i32,
     fatal: Option<String>,
 }
 
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
+    /// Outer size forced by `--window-size`; may exceed the screen (spec 05 §2.1).
+    static FORCED_OUTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
 
 /// Runs `f` on the shell unless it is already borrowed further up the stack (a message
@@ -135,8 +159,33 @@ fn initial_rect() -> (i32, i32, i32, i32) {
     (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
 }
 
+fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+/// Loads `--script` before anything is shown, so a broken script fails fast (exit code 2,
+/// spec 05 §12).
+fn load_script(path: &Path) -> std::result::Result<Script, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("スクリプトを読み込めません: {}: {e}\n", path.display()))?;
+    Script::parse(&text)
+}
+
 /// Steps 3–5 and the message loop. Returns the process exit code.
 pub fn run(args: Args) -> Result<i32> {
+    let script = match &args.script {
+        Some(path) => match load_script(path) {
+            Ok(s) => Some((s, path.clone())),
+            Err(message) => {
+                let _ = std::fs::write(sibling_path(path, ".err"), message);
+                return Ok(2);
+            }
+        },
+        None => None,
+    };
+
     // SAFETY: window class registration and creation with valid, 'static-lived strings;
     // the class name HSTRING is kept alive for the whole function.
     let hwnd = unsafe {
@@ -173,6 +222,8 @@ pub fn run(args: Args) -> Result<i32> {
         )?;
         if let Some((cw, ch)) = args.window_size {
             let (ow, oh) = outer_size(cw as i32, ch as i32, GetDpiForWindow(hwnd));
+            // Allow a window larger than the screen (CI runners have small screens).
+            FORCED_OUTER.with(|f| f.set(Some((ow, oh))));
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -194,7 +245,7 @@ pub fn run(args: Args) -> Result<i32> {
         hwnd
     };
 
-    // The pool spawns its threads on the first job (step 4), not here.
+    // The pool and the render thread spawn their threads on first use (step 4), not here.
     let notify_hwnd = hwnd.0 as usize;
     let (pool, jobs) = WorkerPool::new(
         WORKER_THREADS,
@@ -202,6 +253,9 @@ pub fn run(args: Args) -> Result<i32> {
         Arc::new(sys::com_init_mta),
         Arc::new(move || post(HWND(notify_hwnd as *mut _), WM_APP_JOB_DONE)),
     );
+    let (renderer, renders) = RenderThread::new(Arc::new(move || {
+        post(HWND(notify_hwnd as *mut _), WM_APP_RENDER_DONE)
+    }));
     // T4-4 hands the sender to the pipe server; until then only the queue exists.
     let (_requests_tx, requests): (Sender<Request>, Receiver<Request>) = mpsc::channel();
     let bench = args.bench_startup.clone().map(|path| Bench {
@@ -211,10 +265,18 @@ pub fn run(args: Args) -> Result<i32> {
         images_done: false,
         written: false,
     });
+    let test = (script.is_some() || args.ui_snapshot.is_some()).then(|| TestRun {
+        script,
+        script_done: false,
+        snapshot: args.ui_snapshot.clone(),
+    });
+    let mut app = App::new(Box::new(pool));
+    app.set_renderer(Box::new(renderer));
     let shell = Shell {
         hwnd,
-        app: App::new(Box::new(pool)),
+        app,
         jobs,
+        renders,
         requests,
         graphics: None,
         target: None,
@@ -223,11 +285,15 @@ pub fn run(args: Args) -> Result<i32> {
         first_frame: false,
         modal_depth: 0,
         toast_timer_serial: 0,
+        tracking_mouse: false,
+        image_filter: None,
         bench,
+        test,
         exit_code: 0,
         fatal: None,
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
+    with_shell(|s| s.on_size());
 
     // Step 3: show. ShowWindow sends WM_SIZE synchronously; the shell is not borrowed here.
     // SAFETY: valid window.
@@ -275,22 +341,22 @@ fn post(hwnd: HWND, msg: u32) {
     let _ = unsafe { PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0)) };
 }
 
-impl Shell {
-    fn layout(&self) -> Layout {
-        let (w, h) = self.client;
-        Layout::compute(Size::new(w as f64, h as f64), self.scale)
+fn invalidate(hwnd: HWND) {
+    // SAFETY: valid window; InvalidateRect only queues WM_PAINT.
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
     }
+}
 
-    /// Common tail of every handler: repaint, toast timer, bench completion.
+impl Shell {
+    /// Common tail of every handler: repaint, toast timer, bench and test-run progress.
     fn flush(&mut self) {
+        self.advance_test_run();
         if self.app.take_redraw() {
-            // SAFETY: valid window; InvalidateRect only queues WM_PAINT.
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+            invalidate(self.hwnd);
         }
         let serial = self.app.toast_serial();
-        if self.app.frame_model().toast.is_some() && serial != self.toast_timer_serial {
+        if self.app.has_toast() && serial != self.toast_timer_serial {
             self.toast_timer_serial = serial;
             // SAFETY: valid window; re-arming the same timer id restarts it.
             unsafe {
@@ -311,14 +377,10 @@ impl Shell {
                 self.target = None;
             }
         }
-        let canvas = self.layout().canvas;
-        self.app
-            .set_viewport(Size::new(canvas.width, canvas.height), self.scale);
+        let (w, h) = self.client;
+        self.app.set_client(Size::new(w as f64, h as f64), self.scale);
         self.app.take_redraw();
-        // SAFETY: valid window.
-        unsafe {
-            let _ = InvalidateRect(Some(self.hwnd), None, false);
-        }
+        invalidate(self.hwnd);
     }
 
     /// Step 6 and every later frame.
@@ -329,11 +391,11 @@ impl Shell {
     }
 
     fn draw_frame(&mut self) -> std::result::Result<(), String> {
-        self.client = client_size(self.hwnd);
         // This frame shows the current state; no further repaint is owed.
         self.app.take_redraw();
-        let layout = self.layout();
+        let layout = self.app.layout();
         let model = self.app.frame_model();
+        let image_shown = self.app.canvas_shown();
         let scale = self.scale;
         if self.graphics.is_none() {
             let g =
@@ -346,18 +408,22 @@ impl Shell {
                 .map_err(|e| format!("描画先を作れませんでした: {}", e.message()))?;
             self.target = Some(t);
         }
-        let target = self.target.as_ref().expect("just created");
+        let target = self.target.as_mut().expect("just created");
+        let image = self.app.shown_image().cloned();
+        let mut painted = None;
         let drawn = target
-            .draw(g, |p| ui::paint_frame(p, &layout, scale, &model))
+            .draw(g, image.as_deref(), |p| {
+                painted = Some(ui::paint_frame(p, &layout, scale, &model));
+            })
             .map_err(|e| format!("描画に失敗しました: {}", e.message()))?;
         if !drawn {
             // Device lost: recreate on the next frame (spec 05 §6.2).
             self.target = None;
-            // SAFETY: valid window.
-            unsafe {
-                let _ = InvalidateRect(Some(self.hwnd), None, false);
-            }
+            invalidate(self.hwnd);
             return Ok(());
+        }
+        if let Some(p) = painted {
+            self.app.painted(p);
         }
 
         if !self.first_frame {
@@ -368,8 +434,8 @@ impl Shell {
             post(self.hwnd, WM_APP_AFTER_FIRST_FRAME);
         }
         if let Some(b) = &mut self.bench {
-            if b.images_done && b.times.first_image_ms.is_none() {
-                // Provisional until the render thread (T4-3): decode + tab + frame.
+            // Step 8: the first frame that shows the render result of the opened image.
+            if b.images_done && image_shown && b.times.first_image_ms.is_none() {
                 b.times.first_image_ms = Some(sys::ms_since_process_start());
             }
         }
@@ -382,10 +448,7 @@ impl Shell {
         if let Some(b) = &mut self.bench {
             if b.wait_images && !pending && !b.images_done {
                 b.images_done = true;
-                // SAFETY: valid window.
-                unsafe {
-                    let _ = InvalidateRect(Some(self.hwnd), None, false);
-                }
+                invalidate(self.hwnd);
             }
         }
     }
@@ -407,6 +470,62 @@ impl Shell {
         post(self.hwnd, WM_CLOSE);
     }
 
+    /// `--script`, then `--ui-snapshot` once jobs and renders have settled (spec 05 §12).
+    fn advance_test_run(&mut self) {
+        if self.modal_depth > 0 {
+            return;
+        }
+        let Some(t) = &mut self.test else { return };
+        if !t.script_done {
+            match &mut t.script {
+                None => t.script_done = true,
+                Some((script, path)) => match script.step(&mut self.app) {
+                    ScriptStatus::Running => return,
+                    ScriptStatus::Done => t.script_done = true,
+                    ScriptStatus::Failed(message) => {
+                        let _ = std::fs::write(sibling_path(path, ".err"), message);
+                        self.test = None;
+                        self.exit_code = 2;
+                        post(self.hwnd, WM_CLOSE);
+                        return;
+                    }
+                },
+            }
+        }
+        let settled = self.first_frame && self.app.jobs_running() == 0 && self.app.render_settled();
+        if !settled {
+            return;
+        }
+        let Some(path) = t.snapshot.take() else { return };
+        self.test = None;
+        let result = self.snapshot(&path);
+        if let Err(message) = result {
+            let _ = std::fs::write(sibling_path(&path, ".err"), format!("{message}\n"));
+            self.exit_code = 1;
+        }
+        post(self.hwnd, WM_CLOSE);
+    }
+
+    /// Draws the whole window into a WIC bitmap of the client size and saves it as PNG.
+    fn snapshot(&mut self, path: &Path) -> std::result::Result<(), String> {
+        let layout = self.app.layout();
+        let model = self.app.frame_model();
+        let scale = self.scale;
+        let image = self.app.shown_image().cloned();
+        let g = self.graphics.as_mut().ok_or("Direct2D が初期化されていません")?;
+        let (w, h) = self.client;
+        d2d::snapshot_png(
+            g,
+            w,
+            h,
+            image.as_deref(),
+            |p| {
+                ui::paint_frame(p, &layout, scale, &model);
+            },
+            path,
+        )
+    }
+
     fn fail(&mut self, message: String) {
         self.fatal.get_or_insert(message);
         self.exit_code = 1;
@@ -421,6 +540,13 @@ impl Shell {
             self.app.finish(done);
         }
         self.check_images_done();
+    }
+
+    /// Allowed while a dialog is open (spec 05 §4.1): it only touches what is displayed.
+    fn drain_renders(&mut self) {
+        while let Ok(r) = self.renders.try_recv() {
+            self.app.render_done(r);
+        }
     }
 
     fn drain_requests(&mut self) {
@@ -451,6 +577,20 @@ impl Shell {
             };
             self.app.dispatch(Request::new(cmd, Origin::Ui));
         }
+    }
+
+    fn mouse_move(&mut self, pos: Point) -> Option<Effect> {
+        if !self.tracking_mouse {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: valid struct for the duration of the call.
+            self.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+        }
+        self.app.input(Input::MouseMove { pos })
     }
 }
 
@@ -483,9 +623,128 @@ fn min_track_size(hwnd: HWND, info: &mut MINMAXINFO) {
     );
     info.ptMinTrackSize.x = w;
     info.ptMinTrackSize.y = h;
+    if let Some((fw, fh)) = FORCED_OUTER.with(Cell::get) {
+        info.ptMaxTrackSize.x = info.ptMaxTrackSize.x.max(fw);
+        info.ptMaxTrackSize.y = info.ptMaxTrackSize.y.max(fh);
+    }
+}
+
+fn key_down(vk: u16) -> bool {
+    // SAFETY: plain keyboard-state query.
+    unsafe { GetKeyState(vk as i32) < 0 }
+}
+
+fn modifiers() -> Modifiers {
+    Modifiers {
+        ctrl: key_down(VK_CONTROL.0),
+        shift: key_down(VK_SHIFT.0),
+        alt: key_down(VK_MENU.0),
+    }
+}
+
+/// Client coordinates from a mouse message's `lParam` (signed 16-bit halves).
+fn lparam_point(lparam: LPARAM) -> Point {
+    let x = (lparam.0 & 0xffff) as u16 as i16;
+    let y = ((lparam.0 >> 16) & 0xffff) as u16 as i16;
+    Point::new(x as f64, y as f64)
+}
+
+/// Wheel messages carry screen coordinates.
+fn wheel_point(hwnd: HWND, lparam: LPARAM) -> Point {
+    let p = lparam_point(lparam);
+    let mut pt = POINT {
+        x: p.x as i32,
+        y: p.y as i32,
+    };
+    // SAFETY: valid window and out-pointer.
+    let _ = unsafe { ScreenToClient(hwnd, &mut pt) };
+    Point::new(pt.x as f64, pt.y as f64)
+}
+
+fn wheel_notches(wparam: WPARAM) -> f64 {
+    ((wparam.0 >> 16) & 0xffff) as u16 as i16 as f64 / WHEEL_DELTA_F
+}
+
+fn map_key(vk: u16) -> Key {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5a => Key::Char(vk as u8 as char),
+        v if (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&v) => {
+            Key::Char((b'0' + (v - VK_NUMPAD0.0) as u8) as char)
+        }
+        v if v == VK_TAB.0 => Key::Tab,
+        v if v == VK_SPACE.0 => Key::Space,
+        v if v == VK_OEM_PLUS.0 || v == VK_ADD.0 => Key::Plus,
+        v if v == VK_OEM_MINUS.0 || v == VK_SUBTRACT.0 => Key::Minus,
+        v if v == VK_RETURN.0 => Key::Enter,
+        v if v == VK_ESCAPE.0 => Key::Escape,
+        _ => Key::Other,
+    }
+}
+
+fn button_down(hwnd: HWND, lparam: LPARAM, button: MouseButton) -> Option<Effect> {
+    // SAFETY: valid window; the capture keeps drags going outside the window.
+    unsafe { SetCapture(hwnd) };
+    with_shell(|s| {
+        s.app.input(Input::MouseDown {
+            pos: lparam_point(lparam),
+            button,
+            mods: modifiers(),
+        })
+    })
+    .flatten()
+}
+
+fn button_up(lparam: LPARAM, button: MouseButton) -> Option<Effect> {
+    let r = with_shell(|s| {
+        s.app.input(Input::MouseUp {
+            pos: lparam_point(lparam),
+            button,
+        })
+    })
+    .flatten();
+    // SAFETY: releasing a capture this thread holds (or none).
+    let _ = unsafe { ReleaseCapture() };
+    r
+}
+
+/// Carries out an effect outside the borrow of the shell (spec 05 §4.1).
+fn run_effect(hwnd: HWND, effect: Effect) {
+    match effect {
+        Effect::OpenDialog => open_dialog(hwnd),
+    }
+}
+
+fn open_dialog(hwnd: HWND) {
+    let filter = with_shell(|s| {
+        s.modal_depth += 1;
+        s.image_filter
+            .get_or_insert_with(|| crate::wic::image_filter_pattern(&crate::win::wic::decoder_extensions()))
+            .clone()
+    });
+    let Some(filter) = filter else { return };
+    let result = dialog::open_files(hwnd, &filter);
+    with_shell(|s| {
+        s.modal_depth -= 1;
+        match result {
+            Ok(files) => {
+                for path in files {
+                    let cmd = Command::OpenImage {
+                        path: path.display().to_string(),
+                    };
+                    s.app.dispatch(Request::new(cmd, Origin::Ui));
+                }
+            }
+            Err(message) => s.app.show_toast(message, true),
+        }
+        s.flush();
+    });
+    // Whatever arrived while the dialog was open (spec 05 §4.1).
+    post(hwnd, WM_APP_REQUEST);
+    post(hwnd, WM_APP_JOB_DONE);
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let mut effect = None;
     let handled = match msg {
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
@@ -522,9 +781,77 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             unsafe { min_track_size(hwnd, &mut *(lparam.0 as *mut MINMAXINFO)) };
             true
         }
+        WM_MOUSEMOVE => {
+            effect = with_shell(|s| s.mouse_move(lparam_point(lparam))).flatten();
+            true
+        }
+        WM_MOUSELEAVE => {
+            // SAFETY: plain query.
+            let captured = unsafe { GetCapture() } == hwnd;
+            with_shell(|s| {
+                s.tracking_mouse = false;
+                if !captured {
+                    s.app.input(Input::MouseLeave);
+                }
+            });
+            true
+        }
+        WM_CAPTURECHANGED => {
+            with_shell(|s| s.app.input(Input::CaptureLost));
+            true
+        }
+        WM_LBUTTONDOWN => {
+            effect = button_down(hwnd, lparam, MouseButton::Left);
+            true
+        }
+        WM_MBUTTONDOWN => {
+            effect = button_down(hwnd, lparam, MouseButton::Middle);
+            true
+        }
+        WM_RBUTTONDOWN => {
+            effect = button_down(hwnd, lparam, MouseButton::Right);
+            true
+        }
+        WM_LBUTTONUP => {
+            effect = button_up(lparam, MouseButton::Left);
+            true
+        }
+        WM_MBUTTONUP => {
+            effect = button_up(lparam, MouseButton::Middle);
+            true
+        }
+        WM_RBUTTONUP => {
+            effect = button_up(lparam, MouseButton::Right);
+            true
+        }
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+            let ev = Input::Wheel {
+                pos: wheel_point(hwnd, lparam),
+                notches: wheel_notches(wparam),
+                horizontal: msg == WM_MOUSEHWHEEL,
+                mods: modifiers(),
+            };
+            effect = with_shell(|s| s.app.input(ev)).flatten();
+            true
+        }
+        WM_KEYDOWN => {
+            let ev = Input::KeyDown {
+                key: map_key(wparam.0 as u16),
+                mods: modifiers(),
+            };
+            effect = with_shell(|s| s.app.input(ev)).flatten();
+            true
+        }
+        WM_KEYUP => {
+            let ev = Input::KeyUp {
+                key: map_key(wparam.0 as u16),
+            };
+            with_shell(|s| s.app.input(ev));
+            true
+        }
         WM_APP_JOB_DONE => with_shell(|s| s.drain_jobs()).is_some(),
         WM_APP_REQUEST => with_shell(|s| s.drain_requests()).is_some(),
-        WM_APP_RENDER_DONE => true, // The render thread comes with T4-3.
+        WM_APP_RENDER_DONE => with_shell(|s| s.drain_renders()).is_some(),
         WM_APP_AFTER_FIRST_FRAME => {
             // Step 7. The pipe server comes with T4-4.
             sys::com_init_sta();
@@ -534,8 +861,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_DROPFILES => {
             let files = dropped_files(HDROP(wparam.0 as *mut _));
-            // SAFETY: plain keyboard-state query.
-            let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+            let shift = key_down(VK_SHIFT.0);
             with_shell(|s| s.drop_files(files, shift));
             true
         }
@@ -556,6 +882,9 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
     };
     if handled {
         with_shell(|s| s.flush());
+        if let Some(e) = effect {
+            run_effect(hwnd, e);
+        }
         LRESULT(0)
     } else {
         // SAFETY: default handling with the original arguments.

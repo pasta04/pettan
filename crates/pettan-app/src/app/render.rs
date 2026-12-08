@@ -1,0 +1,191 @@
+//! Render requests, render results and what the frame shows (spec 05 §6, §7).
+
+use super::App;
+use crate::renderer::{RenderResult, RenderedView, ViewRender};
+use crate::ui::{CanvasModel, FrameModel, ImageInfo, Layout, Scale, TabItem, TabKey};
+use crate::view::CanvasView;
+use pettan_core::geom::{Rect, Size};
+use pettan_core::model::DocId;
+use std::sync::Arc;
+
+/// Everything a render depends on; a new request is sent only when this changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RenderKey {
+    doc: DocId,
+    revision: u64,
+    region: Rect,
+    scale: f64,
+    adjustments: bool,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RenderState {
+    generation: u64,
+    key: Option<RenderKey>,
+    /// The latest request has been answered by its final stage (or failed).
+    settled: bool,
+    /// The latest accepted result: what the canvas shows.
+    shown: Option<Arc<RenderedView>>,
+    /// The user is panning or zooming with the mouse (coarse stage at `scale / 4`).
+    pub(super) interactive: bool,
+}
+
+impl App {
+    /// The window's client area changed size or DPI: lays out the window and places the
+    /// canvas viewport (spec 05 §6.2 `WM_SIZE`).
+    pub fn set_client(&mut self, client: Size, scale: Scale) {
+        let layout = Layout::compute(client, scale);
+        self.ui.layout = Some(layout);
+        self.set_canvas_rect(layout.canvas, scale);
+        self.redraw = true;
+    }
+
+    /// The layout of the window as last set (a zero-sized one before the first `WM_SIZE`).
+    pub fn layout(&self) -> Layout {
+        self.ui
+            .layout
+            .unwrap_or_else(|| Layout::compute(Size::new(0.0, 0.0), self.scale))
+    }
+
+    /// The view mapping of the active document.
+    pub fn canvas_view(&self) -> Option<(DocId, CanvasView)> {
+        let id = self.session.active?;
+        let doc = self.session.doc(id)?;
+        let v = self.view.views.get(&id)?;
+        Some((id, CanvasView::new(self.canvas_rect, doc.state.frame.size, v)))
+    }
+
+    /// Sends a render request when what the canvas should show has changed (spec 05 §6.1).
+    pub(super) fn update_render(&mut self) {
+        let Some((id, cv)) = self.canvas_view() else {
+            self.render.key = None;
+            self.render.shown = None;
+            self.render.settled = true;
+            return;
+        };
+        let Some(region) = cv.visible_region() else {
+            // Scrolled out of view: nothing to render, and nothing to wait for.
+            self.render.key = None;
+            self.render.settled = true;
+            return;
+        };
+        let doc = self.session.doc(id).expect("active document exists");
+        let key = RenderKey {
+            doc: id,
+            revision: doc.revision,
+            region,
+            scale: cv.zoom.min(1.0),
+            adjustments: !self.view.compare,
+        };
+        if self.render.key == Some(key) {
+            return;
+        }
+        self.render.key = Some(key);
+        self.render.generation += 1;
+        self.render.settled = false;
+        self.renderer.request(ViewRender {
+            doc: id,
+            generation: self.render.generation,
+            state: doc.state.clone(),
+            region,
+            scale: key.scale,
+            adjustments: key.adjustments,
+            interactive: self.render.interactive,
+        });
+    }
+
+    /// A result from the render thread (`WM_APP_RENDER_DONE`). Results of older requests are
+    /// dropped (spec 05 §6.1).
+    pub fn render_done(&mut self, result: RenderResult) {
+        if result.generation() != self.render.generation || self.render.key.is_none() {
+            return;
+        }
+        match result {
+            RenderResult::Image(v) => {
+                if v.final_stage {
+                    self.render.settled = true;
+                }
+                self.render.shown = Some(v);
+            }
+            RenderResult::Failed { error, .. } => {
+                self.render.settled = true;
+                self.show_toast(format!("表示用の描画に失敗しました: {}", error.message), true);
+            }
+        }
+        self.redraw = true;
+    }
+
+    /// No render request is waiting for its final result (`--ui-snapshot`, spec 05 §12).
+    pub fn render_settled(&self) -> bool {
+        self.render.settled || self.render.key.is_none()
+    }
+
+    /// The canvas shows a render result of the active document (or there is none to show).
+    pub fn canvas_shown(&self) -> bool {
+        match self.session.active {
+            None => true,
+            Some(id) => self.render.key.is_none() || self.render.shown.as_ref().is_some_and(|v| v.doc == id),
+        }
+    }
+
+    /// The pixels the canvas shows, for uploading to the GPU.
+    pub fn shown_image(&self) -> Option<&Arc<RenderedView>> {
+        let id = self.session.active?;
+        self.render.shown.as_ref().filter(|v| v.doc == id)
+    }
+
+    /// The tabs in order: documents, then files still loading (spec 05 §7.2).
+    pub fn tab_items(&self) -> Vec<TabItem> {
+        let mut tabs: Vec<TabItem> = self
+            .session
+            .docs
+            .iter()
+            .map(|d| TabItem {
+                key: TabKey::Doc(d.id),
+                title: d.title.clone(),
+                dirty: d.dirty(),
+                active: self.session.active == Some(d.id),
+            })
+            .collect();
+        tabs.extend(self.pending_opens().into_iter().map(|p| TabItem {
+            key: TabKey::Loading(p.job),
+            title: p.name,
+            dirty: false,
+            active: false,
+        }));
+        tabs
+    }
+
+    /// What the frame shows.
+    pub fn frame_model(&self) -> FrameModel {
+        let view = self.canvas_view();
+        let image = view.as_ref().and_then(|(id, cv)| {
+            let d = self.session.doc(*id)?;
+            Some(ImageInfo {
+                width: d.state.canvas_width(),
+                height: d.state.canvas_height(),
+                dpi: d.meta.dpi.0,
+                zoom: cv.zoom,
+                angle: d.state.frame.angle,
+                cursor: self.ui.cursor.and_then(|p| cv.pixel_at(p)),
+                detections: self.session.valid_detection(*id).map(<[_]>::len),
+            })
+        });
+        let canvas = view.map(|(_, cv)| CanvasModel {
+            view: cv,
+            bitmap: self.shown_image().map(|v| cv.rect_to_screen(v.region)),
+        });
+        let tabs = self.tab_items();
+        let active = tabs.iter().find(|t| t.active).map(|t| t.key);
+        FrameModel {
+            image,
+            busy: !self.jobs.is_empty(),
+            toast: self.toast.clone(),
+            canvas,
+            reveal_active_tab: active.is_some() && active != self.ui.revealed,
+            tabs,
+            tab_scroll: self.ui.tab_scroll,
+            hover: self.ui.hover,
+        }
+    }
+}

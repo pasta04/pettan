@@ -38,3 +38,26 @@ pub const TOAST_RADIUS: f64 = 6.0;
 pub const TOAST_ERROR_BAR: f64 = 4.0;
 pub const TOAST_SECONDS: u64 = 5;
 pub const TOAST_BACKGROUND: Color = Color::hex(0x383838);
+
+/// Tab bar (spec 05 §7.2).
+pub const TAB_MIN_WIDTH: f64 = 80.0;
+pub const TAB_MAX_WIDTH: f64 = 220.0;
+/// Space left of the title and right of the close button.
+pub const TAB_PADDING: f64 = 10.0;
+/// Gap between the title and the close button.
+pub const TAB_GAP: f64 = 6.0;
+pub const TAB_CLOSE_SIZE: f64 = 18.0;
+pub const TAB_UNDERLINE: f64 = 2.0;
+pub const TAB_PLUS_WIDTH: f64 = 34.0;
+/// Horizontal scroll of the tab strip per wheel notch.
+pub const TAB_WHEEL_STEP: f64 = 60.0;
+pub const TAB_GLYPH_SIZE: f64 = 14.0;
+
+/// Canvas (spec 05 §6.2).
+pub const CHECKER_CELL: f64 = 8.0;
+pub const CHECKER_DARK: Color = Color::hex(0x3a3a3a);
+pub const CHECKER_LIGHT: Color = Color::hex(0x444444);
+/// From this zoom on, canvas pixels are drawn as squares (nearest neighbour).
+pub const NEAREST_ZOOM: f64 = 4.0;
+/// Pan per wheel notch with Shift / Alt (spec 05 §7.5).
+pub const WHEEL_PAN_STEP: f64 = 64.0;

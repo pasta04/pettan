@@ -4,10 +4,11 @@
 //! flags, so the whole dispatch logic is unit-tested on Linux.
 
 use crate::jobs::{JobDone, JobRunner, JobTask};
-use crate::ui::{FrameModel, ImageInfo, Scale, Toast};
+use crate::renderer::{NoRenderer, RenderRunner};
+use crate::ui::{Scale, Toast};
 use crate::view::{self, AppView, ViewState};
 use pettan_core::command::{Command, CommandOutput, ZoomMode};
-use pettan_core::geom::Size;
+use pettan_core::geom::{Rect, Size};
 use pettan_core::history::Origin;
 use pettan_core::model::{DocId, Frame};
 use pettan_core::session::Session;
@@ -17,6 +18,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+mod input;
+mod render;
+
+pub use input::UiState;
+use render::RenderState;
 
 pub type Reply = Box<dyn FnOnce(Result<CommandOutput>) + Send>;
 
@@ -70,11 +77,17 @@ pub struct App {
     next_job: u64,
     /// Canvas viewport in physical pixels, and the DIP scale (for the fit margin).
     viewport: Size,
+    /// The same viewport placed in the window (client pixels).
+    canvas_rect: Rect,
     scale: Scale,
     frames: HashMap<DocId, Frame>,
     toast: Option<Toast>,
     toast_serial: u64,
     redraw: bool,
+    renderer: Box<dyn RenderRunner>,
+    render: RenderState,
+    /// Pointer, hover and drag state of the window (spec 05 §7).
+    pub ui: UiState,
 }
 
 /// Errors from these entrances are shown on screen; MCP and control connections only get
@@ -92,12 +105,21 @@ impl App {
             jobs: BTreeMap::new(),
             next_job: 1,
             viewport: Size::new(0.0, 0.0),
+            canvas_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             scale: Scale(1.0),
             frames: HashMap::new(),
             toast: None,
             toast_serial: 0,
             redraw: false,
+            renderer: Box::new(NoRenderer),
+            render: RenderState::default(),
+            ui: UiState::default(),
         }
+    }
+
+    /// Where render requests go (the render thread in the app; spec 05 §6.1).
+    pub fn set_renderer(&mut self, renderer: Box<dyn RenderRunner>) {
+        self.renderer = renderer;
     }
 
     /// The single entrance (spec 05 §4).
@@ -176,6 +198,7 @@ impl App {
     pub fn cancel_open(&mut self, job: u64) {
         if let Some(j) = self.jobs.get(&job).filter(|j| j.opening.is_some()) {
             j.cancel.store(true, Ordering::Relaxed);
+            self.redraw = true;
         }
     }
 
@@ -215,10 +238,15 @@ impl App {
         self.toast_serial
     }
 
+    pub fn has_toast(&self) -> bool {
+        self.toast.is_some()
+    }
+
     /// Common tail of every change (spec 05 §4 `after_change`).
     fn after_change(&mut self) {
         self.sync_views();
-        // T4-3: request a render of the active document; T4-4: notify control connections.
+        self.update_render();
+        // T4-4: notify control connections.
         self.redraw = true;
     }
 
@@ -247,11 +275,18 @@ impl App {
         }
     }
 
-    /// The canvas viewport changed size (`WM_SIZE`) or DPI (`WM_DPICHANGED`).
+    /// The canvas viewport changed size (`WM_SIZE`) or DPI (`WM_DPICHANGED`), placed at the
+    /// window's origin. The window uses [`App::set_client`].
     pub fn set_viewport(&mut self, viewport: Size, scale: Scale) {
-        if viewport == self.viewport && scale == self.scale {
+        self.set_canvas_rect(Rect::new(0.0, 0.0, viewport.width, viewport.height), scale);
+    }
+
+    fn set_canvas_rect(&mut self, rect: Rect, scale: Scale) {
+        let viewport = Size::new(rect.width, rect.height);
+        if rect == self.canvas_rect && scale == self.scale {
             return;
         }
+        self.canvas_rect = rect;
         self.viewport = viewport;
         self.scale = scale;
         let margin = scale.px(view::FIT_MARGIN);
@@ -260,6 +295,7 @@ impl App {
                 v.refit(d.state.frame.size, viewport, margin, false);
             }
         }
+        self.update_render();
         self.redraw = true;
     }
 
@@ -322,10 +358,12 @@ impl App {
         self.jobs.len()
     }
 
-    /// `open_image` jobs still decoding, oldest first.
+    /// `open_image` jobs still decoding, oldest first. Cancelled ones are left out: their
+    /// loading tab disappears at once, even though the worker finishes later.
     pub fn pending_opens(&self) -> Vec<PendingOpen> {
         self.jobs
             .iter()
+            .filter(|(_, j)| !j.cancel.load(Ordering::Relaxed))
             .filter_map(|(&job, j)| j.opening.clone().map(|name| PendingOpen { job, name }))
             .collect()
     }
@@ -333,24 +371,6 @@ impl App {
     /// Whether the window needs repainting; clears the flag.
     pub fn take_redraw(&mut self) -> bool {
         std::mem::take(&mut self.redraw)
-    }
-
-    /// What the frame shows.
-    pub fn frame_model(&self) -> FrameModel {
-        let image = self
-            .session
-            .active
-            .and_then(|id| self.session.doc(id))
-            .map(|d| ImageInfo {
-                width: d.state.canvas_width(),
-                height: d.state.canvas_height(),
-                dpi: d.meta.dpi.0,
-            });
-        FrameModel {
-            image,
-            busy: !self.jobs.is_empty(),
-            toast: self.toast.clone(),
-        }
     }
 }
 

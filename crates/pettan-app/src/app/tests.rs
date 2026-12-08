@@ -1,6 +1,10 @@
 use super::*;
+use crate::renderer::{render_stage, RenderResult, RenderRunner, ViewRender};
+use crate::ui::input::{Effect, Input, Key, Modifiers, MouseButton};
+use crate::ui::{paint_frame, Color, Painter, TabHit, TabKey, TextStyle};
 use pettan_core::codec::{Codec, EncodeBuffer, EncodeOptions, EncodePixel, FileFormat, ImageCrateCodec};
 use pettan_core::command::Tool;
+use pettan_core::geom::{Point, Rect};
 use pettan_core::ops::Quarter;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -277,4 +281,292 @@ fn viewport_changes_refit_fitted_views() {
     // At 200 % the fit margin doubles.
     h.app.set_viewport(Size::new(564.0, 564.0), Scale(2.0));
     assert!((h.app.view.views[&id].zoom - 0.5).abs() < 1e-12);
+}
+
+/// Records render requests instead of rendering.
+#[derive(Clone, Default)]
+struct Renders(Rc<RefCell<Vec<ViewRender>>>);
+
+impl RenderRunner for Renders {
+    fn request(&mut self, r: ViewRender) {
+        self.0.borrow_mut().push(r);
+    }
+}
+
+impl Renders {
+    fn take(&self) -> Vec<ViewRender> {
+        self.0.borrow_mut().drain(..).collect()
+    }
+}
+
+fn rendered(r: &ViewRender, final_stage: bool) -> RenderResult {
+    let v = render_stage(r, r.scale, final_stage, &AtomicBool::new(false)).unwrap();
+    RenderResult::Image(Arc::new(v))
+}
+
+/// A window of 1400 × 900 at 100%: canvas at (44, 34), 1068 × 842.
+fn windowed(name: &str) -> (Harness, Renders) {
+    let mut h = Harness::new(name);
+    let renders = Renders::default();
+    h.app.set_renderer(Box::new(renders.clone()));
+    h.app.set_client(Size::new(1400.0, 900.0), Scale(1.0));
+    (h, renders)
+}
+
+/// Text measured as 7 px per character, so tab geometry is predictable.
+struct Measure;
+
+impl Painter for Measure {
+    fn fill_rect(&mut self, _: Rect, _: Color) {}
+    fn stroke_rect(&mut self, _: Rect, _: Color, _: f64) {}
+    fn fill_rounded_rect(&mut self, _: Rect, _: f64, _: Color) {}
+    fn line(&mut self, _: Point, _: Point, _: Color, _: f64) {}
+    fn polygon(&mut self, _: &[Point], _: Option<Color>, _: Option<(Color, f64)>) {}
+    fn text(&mut self, _: &str, _: Rect, _: TextStyle, _: Color) {}
+    fn measure_text(&mut self, s: &str, _: TextStyle) -> Size {
+        Size::new(s.chars().count() as f64 * 7.0, 12.0)
+    }
+    fn push_clip(&mut self, _: Rect) {}
+    fn pop_clip(&mut self) {}
+    fn draw_canvas_bitmap(&mut self, _: Rect, _: f64, _: bool) {}
+}
+
+/// Paints a frame, as the window does before input is hit-tested.
+fn paint(h: &mut Harness) {
+    let model = h.app.frame_model();
+    let painted = paint_frame(&mut Measure, &h.app.layout(), Scale(1.0), &model);
+    h.app.painted(painted);
+}
+
+#[test]
+fn opening_requests_a_render_of_the_visible_canvas() {
+    let (mut h, renders) = windowed("render");
+    assert!(h.app.render_settled());
+    let id = h.open("big.png", 2000, 1000);
+    let reqs = renders.take();
+    assert_eq!(reqs.len(), 1);
+    let r = &reqs[0];
+    assert_eq!(r.doc, id);
+    assert_eq!(r.region, Rect::new(0.0, 0.0, 2000.0, 1000.0));
+    assert!((r.scale - 1036.0 / 2000.0).abs() < 1e-12);
+    assert!(r.adjustments && !r.interactive);
+    assert!(!h.app.render_settled());
+    assert!(!h.app.canvas_shown());
+
+    // Nothing changed: no new request.
+    h.app.set_client(Size::new(1400.0, 900.0), Scale(1.0));
+    h.send(json!({"type": "set_show_regions", "on": false}), Origin::Ui);
+    assert!(renders.take().is_empty());
+
+    // The coarse stage is shown but does not settle; the final one does.
+    h.app.render_done(rendered(r, false));
+    assert!(h.app.canvas_shown() && !h.app.render_settled());
+    h.app.render_done(rendered(r, true));
+    assert!(h.app.render_settled());
+    let c = h.app.frame_model().canvas.unwrap();
+    assert_eq!(c.bitmap.unwrap(), c.view.canvas_on_screen());
+    assert!(!c.nearest());
+
+    // Compare mode renders without adjustments; a stale result is dropped.
+    h.send(json!({"type": "set_compare", "on": true}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs.len(), 1);
+    assert!(!reqs[0].adjustments);
+    assert_eq!(reqs[0].generation, r.generation + 1);
+    h.app.render_done(rendered(r, true));
+    assert!(!h.app.render_settled(), "an older generation is ignored");
+}
+
+#[test]
+fn zooming_in_renders_only_the_visible_part() {
+    let (mut h, renders) = windowed("render-zoom");
+    h.open("z.png", 1000, 800);
+    renders.take();
+    h.send(json!({"type": "set_zoom", "value": 4}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].scale, 1.0);
+    let r = reqs[0].region;
+    // 1068 × 842 window pixels at 400% around the centre (500, 400).
+    assert!(
+        (r.width - 268.0).abs() <= 1.0 && (r.height - 211.5).abs() <= 1.5,
+        "{r:?}"
+    );
+    assert!((r.center().x - 500.0).abs() <= 1.0 && (r.center().y - 400.0).abs() <= 1.0);
+    h.app.render_done(rendered(&reqs[0], true));
+    assert!(h.app.frame_model().canvas.unwrap().nearest());
+}
+
+#[test]
+fn switching_tabs_waits_for_the_new_document() {
+    let (mut h, renders) = windowed("render-tabs");
+    let a = h.open("a.png", 300, 200);
+    let ra = renders.take().pop().unwrap();
+    h.app.render_done(rendered(&ra, true));
+    let b = h.open("b.png", 300, 200);
+    let rb = renders.take().pop().unwrap();
+    assert_eq!(rb.doc, b);
+    assert!(h.app.shown_image().is_none(), "a's pixels are not shown for b");
+    h.send(json!({"type": "activate_document", "document_id": a}), Origin::Ui);
+    let ra2 = renders.take().pop().unwrap();
+    assert_eq!(ra2.doc, a);
+    // b's result arrives late and is dropped.
+    h.app.render_done(rendered(&rb, true));
+    assert!(!h.app.render_settled());
+    h.send(json!({"type": "close_document", "document_id": a}), Origin::Ui);
+    h.send(json!({"type": "close_document", "document_id": b}), Origin::Ui);
+    assert!(h.app.render_settled() && h.app.canvas_shown());
+    assert!(h.app.frame_model().canvas.is_none());
+}
+
+fn mods() -> Modifiers {
+    Modifiers::default()
+}
+
+fn ctrl() -> Modifiers {
+    Modifiers { ctrl: true, ..mods() }
+}
+
+fn click(h: &mut Harness, pos: Point, button: MouseButton) -> Option<Effect> {
+    h.app.input(Input::MouseDown {
+        pos,
+        button,
+        mods: mods(),
+    })
+}
+
+#[test]
+fn wheel_zooms_around_the_cursor_and_drag_pans() {
+    let (mut h, renders) = windowed("input-zoom");
+    let id = h.open("p.png", 4000, 3000);
+    renders.take();
+    let pos = Point::new(300.0, 200.0);
+    let before = h.app.canvas_view().unwrap().1.to_canvas(pos);
+    let wheel = |notches| Input::Wheel {
+        pos,
+        notches,
+        horizontal: false,
+        mods: mods(),
+    };
+    h.app.input(wheel(1.0));
+    let v = h.app.view.views[&id];
+    assert!(!v.fit);
+    assert!((v.zoom - view::step_zoom(1036.0 / 4000.0, 1)).abs() < 1e-12);
+    let after = h.app.canvas_view().unwrap().1.to_canvas(pos);
+    assert!((before.x - after.x).abs() < 2.0 && (before.y - after.y).abs() < 2.0);
+    assert_eq!(renders.take().len(), 1);
+
+    // Half a notch does nothing yet; the second half zooms.
+    let z = h.app.view.views[&id].zoom;
+    h.app.input(wheel(0.5));
+    assert_eq!(h.app.view.views[&id].zoom, z);
+    h.app.input(wheel(0.5));
+    assert!(h.app.view.views[&id].zoom > z);
+
+    // Middle-button drag pans; the render is marked interactive meanwhile.
+    renders.take();
+    let c = h.app.view.views[&id].center;
+    click(&mut h, Point::new(500.0, 500.0), MouseButton::Middle);
+    h.app.input(Input::MouseMove {
+        pos: Point::new(540.0, 480.0),
+    });
+    let v = h.app.view.views[&id];
+    assert!((v.center.x - (c.x - 40.0 / v.zoom)).abs() < 1e-9);
+    assert!((v.center.y - (c.y + 20.0 / v.zoom)).abs() < 1e-9);
+    assert!(renders.take().last().unwrap().interactive);
+    h.app.input(Input::MouseUp {
+        pos: Point::new(540.0, 480.0),
+        button: MouseButton::Middle,
+    });
+    let end = Point::new(600.0, 600.0);
+    h.app.input(Input::MouseMove { pos: end });
+    assert_eq!(h.app.view.views[&id].center, v.center, "no drag after release");
+
+    // The status bar shows the canvas pixel under the pointer.
+    let cv = h.app.canvas_view().unwrap().1;
+    assert_eq!(h.app.frame_model().image.unwrap().cursor, cv.pixel_at(end));
+    h.app.input(Input::MouseLeave);
+    assert_eq!(h.app.frame_model().image.unwrap().cursor, None);
+}
+
+#[test]
+fn tabs_switch_close_and_open() {
+    let (mut h, _renders) = windowed("input-tabs");
+    let a = h.open("a.png", 64, 64);
+    let b = h.open("b.png", 64, 64);
+    assert_eq!(h.app.session.active, Some(b));
+    paint(&mut h);
+    let tabs = h.app.ui.painted.tabs.clone();
+    assert_eq!(tabs.tabs.len(), 2);
+    let ta = tabs.tabs[0];
+    assert_eq!(ta.key, TabKey::Doc(a));
+
+    // Hover, then a click on the first tab activates it.
+    let p = ta.rect.center();
+    h.app.input(Input::MouseMove { pos: p });
+    assert_eq!(h.app.frame_model().hover, Some(TabHit::Tab(TabKey::Doc(a))));
+    click(&mut h, p, MouseButton::Left);
+    assert_eq!(h.app.session.active, Some(a));
+    assert!(h.app.frame_model().reveal_active_tab);
+    paint(&mut h);
+    assert!(!h.app.frame_model().reveal_active_tab);
+
+    // "+" and Ctrl+O ask the window for the open dialog.
+    let plus = h.app.ui.painted.tabs.plus.center();
+    assert_eq!(click(&mut h, plus, MouseButton::Left), Some(Effect::OpenDialog));
+    let key = |k| Input::KeyDown { key: k, mods: ctrl() };
+    assert_eq!(h.app.input(key(Key::Char('O'))), Some(Effect::OpenDialog));
+
+    // Ctrl+2 and Ctrl+Tab switch.
+    h.app.input(key(Key::Char('2')));
+    assert_eq!(h.app.session.active, Some(b));
+    h.app.input(key(Key::Tab));
+    assert_eq!(h.app.session.active, Some(a));
+
+    // The "×" closes; a middle click closes too.
+    let close = h.app.ui.painted.tabs.tabs[0].close.center();
+    click(&mut h, close, MouseButton::Left);
+    assert_eq!(h.app.session.docs.len(), 1);
+    paint(&mut h);
+    let tb = h.app.ui.painted.tabs.tabs[0];
+    click(&mut h, tb.rect.center(), MouseButton::Middle);
+    assert!(h.app.session.docs.is_empty());
+}
+
+#[test]
+fn unsaved_tab_is_not_closed_silently_and_loading_tab_cancels() {
+    let (mut h, _renders) = windowed("input-close");
+    h.open("d.png", 64, 64);
+    h.send(json!({"type": "flip", "axis": "horizontal"}), Origin::Ui);
+    h.app.input(Input::KeyDown {
+        key: Key::Char('W'),
+        mods: ctrl(),
+    });
+    assert_eq!(h.app.session.docs.len(), 1);
+    assert!(h.app.frame_model().toast.unwrap().error);
+    assert!(h.app.tab_items()[0].dirty);
+
+    // A loading tab is listed after the documents and its "×" cancels the open.
+    let path = h.png("l.png", 8, 8);
+    let r = h.send(json!({"type": "open_image", "path": path}), Origin::Ui);
+    let items = h.app.tab_items();
+    assert_eq!(items.len(), 2);
+    assert!(matches!(items[1].key, TabKey::Loading(_)));
+    paint(&mut h);
+    let close = h.app.ui.painted.tabs.tabs[1].close.center();
+    click(&mut h, close, MouseButton::Left);
+    assert_eq!(h.app.tab_items().len(), 1, "the loading tab disappears at once");
+    h.run_jobs();
+    assert_eq!(take_one(&r).unwrap_err().code, ErrorCode::Cancelled);
+    assert_eq!(h.app.session.docs.len(), 1);
+}
+
+#[test]
+fn toast_click_dismisses() {
+    let (mut h, _renders) = windowed("input-toast");
+    h.app.show_toast("テスト".into(), false);
+    paint(&mut h);
+    let r = h.app.ui.painted.toast.unwrap();
+    click(&mut h, r.center(), MouseButton::Left);
+    assert!(h.app.frame_model().toast.is_none());
 }

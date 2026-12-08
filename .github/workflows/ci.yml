@@ -39,17 +39,28 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1      # pettan-headless --make-asset で target/assets/ に作る
       - run: cargo test --release -p pettan-app -p pettan-mcp
       - name: Startup benchmark
         shell: pwsh
         run: ./scripts/bench-startup.ps1 >> $env:GITHUB_STEP_SUMMARY
+      - name: UI snapshots
+        shell: pwsh
+        run: ./scripts/ui-snapshots.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
           path: |
             target/release/pettan.exe
             target/release/pettan-mcp.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-snapshots
+          path: dist/snapshots/
 
   streamdeck:
     runs-on: ubuntu-latest

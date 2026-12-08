@@ -4,9 +4,17 @@
 //! Direct2D types. Drawing goes through [`Painter`], implemented for Direct2D in `win/`.
 //! All coordinates are physical pixels; DIPs are converted with [`Scale`].
 
+pub mod canvas;
+pub mod input;
+pub mod statusbar;
+pub mod tabbar;
 pub mod theme;
 
 use pettan_core::geom::{Point, Rect, Size};
+
+pub use canvas::CanvasModel;
+pub use statusbar::BUSY_TEXT;
+pub use tabbar::{TabHit, TabItem, TabKey, TabStrip};
 
 /// sRGB colour with straight alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,29 +176,39 @@ pub fn toast_rect(canvas: Rect, text_width: f64, scale: Scale) -> Rect {
 /// What the frame shows besides its fixed parts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FrameModel {
-    /// Canvas size and DPI of the active document.
+    /// Status bar values of the active document.
     pub image: Option<ImageInfo>,
     /// At least one job is running (spec 05 §4).
     pub busy: bool,
     pub toast: Option<Toast>,
+    pub canvas: Option<CanvasModel>,
+    pub tabs: Vec<TabItem>,
+    pub tab_scroll: f64,
+    /// Scroll the tab strip so the active tab is visible (it just changed).
+    pub reveal_active_tab: bool,
+    pub hover: Option<TabHit>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImageInfo {
     pub width: u32,
     pub height: u32,
     pub dpi: f64,
+    pub zoom: f64,
+    /// Frame angle in degrees.
+    pub angle: f64,
+    /// Canvas pixel under the mouse.
+    pub cursor: Option<(i64, i64)>,
+    /// Number of valid detected regions, when there is a detection result.
+    pub detections: Option<usize>,
 }
 
-/// Status bar items, left to right (spec 05 §7.7). The rest of the items come with T4-3.
-pub fn status_left_text(model: &FrameModel) -> String {
-    match model.image {
-        Some(i) => format!("{} × {} px │ {} dpi", i.width, i.height, i.dpi.round()),
-        None => String::new(),
-    }
+/// Geometry of what was drawn, for hit-testing the next input against the screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Painted {
+    pub tabs: TabStrip,
+    pub toast: Option<Rect>,
 }
-
-pub const BUSY_TEXT: &str = "処理中…";
 
 fn text_style(scale: Scale, size_dip: f64, align: TextAlign) -> TextStyle {
     TextStyle {
@@ -199,10 +217,13 @@ fn text_style(scale: Scale, size_dip: f64, align: TextAlign) -> TextStyle {
     }
 }
 
-/// Draws the whole window: bars, panels and borders (spec 05 §7.1).
-pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &FrameModel) {
+/// Draws the whole window (spec 05 §7.1) and returns what input is hit-tested against.
+pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &FrameModel) -> Painted {
     use theme::*;
     p.fill_rect(layout.client, BACKGROUND);
+    if let Some(c) = &model.canvas {
+        canvas::paint_canvas(p, c, scale);
+    }
     for r in [layout.tabbar, layout.toolbar, layout.panel, layout.statusbar] {
         p.fill_rect(r, PANEL);
     }
@@ -225,21 +246,26 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
         text_style(scale, MENU_GLYPH_SIZE, TextAlign::Center),
         TEXT,
     );
+    let tabs = tabbar::paint_tabs(
+        p,
+        layout.tabs,
+        &model.tabs,
+        model.tab_scroll,
+        model.reveal_active_tab,
+        model.hover,
+        scale,
+    );
 
     let pad = scale.px(STATUS_PADDING);
     let inner = Rect::new(
         sb.x + pad,
         sb.y + bw,
         (sb.width - 2.0 * pad).max(0.0),
-        sb.height - bw,
+        (sb.height - bw).max(0.0),
     );
-    let style = text_style(scale, FONT_SIZE, TextAlign::Leading);
-    p.text(&status_left_text(model), inner, style, TEXT_WEAK);
-    if model.busy {
-        let style = text_style(scale, FONT_SIZE, TextAlign::Trailing);
-        p.text(BUSY_TEXT, inner, style, TEXT);
-    }
+    statusbar::paint_status(p, inner, model, scale);
 
+    let mut toast_rect_out = None;
     if let Some(toast) = &model.toast {
         let style = text_style(scale, FONT_SIZE, TextAlign::Center);
         let size = p.measure_text(&toast.message, style);
@@ -255,7 +281,12 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
             let pad = scale.px(TOAST_PADDING);
             let text_r = Rect::new(r.x + pad, r.y, (r.width - 2.0 * pad).max(0.0), r.height);
             p.text(&toast.message, text_r, style, TEXT);
+            toast_rect_out = Some(r);
         }
+    }
+    Painted {
+        tabs,
+        toast: toast_rect_out,
     }
 }
 
@@ -332,6 +363,7 @@ mod tests {
         fills: Vec<(Rect, Color)>,
         texts: Vec<String>,
         clips: i32,
+        bitmaps: Vec<(Rect, bool)>,
     }
 
     impl Painter for Recorder {
@@ -356,7 +388,9 @@ mod tests {
         fn pop_clip(&mut self) {
             self.clips -= 1;
         }
-        fn draw_canvas_bitmap(&mut self, _: Rect, _: f64, _: bool) {}
+        fn draw_canvas_bitmap(&mut self, dest: Rect, _: f64, nearest: bool) {
+            self.bitmaps.push((dest, nearest));
+        }
     }
 
     #[test]
@@ -368,20 +402,67 @@ mod tests {
                 width: 4960,
                 height: 7016,
                 dpi: 600.0,
+                zoom: 0.25,
+                angle: 0.0,
+                cursor: None,
+                detections: None,
             }),
             busy: true,
             toast: Some(Toast {
                 message: "開けません".into(),
                 error: true,
             }),
+            tabs: vec![TabItem {
+                key: TabKey::Doc(1),
+                title: "scan.png".into(),
+                dirty: true,
+                active: true,
+            }],
+            ..FrameModel::default()
         };
-        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        let painted = paint_frame(&mut rec, &l, Scale(1.0), &model);
+        assert_eq!(painted.tabs.tabs.len(), 1);
+        assert!(painted.toast.is_some());
+        assert!(rec.texts.contains(&"● scan.png".to_string()));
         assert_eq!(rec.fills[0], (l.client, theme::BACKGROUND));
         assert!(rec.fills.contains(&(l.panel, theme::PANEL)));
         assert!(rec.fills.iter().any(|&(_, c)| c == theme::WARNING));
         assert_eq!(rec.clips, 0);
-        assert!(rec.texts.contains(&"4960 × 7016 px │ 600 dpi".to_string()));
+        assert!(rec.texts.contains(&"4960 × 7016 px".to_string()));
+        assert!(rec.texts.contains(&"25%".to_string()));
         assert!(rec.texts.contains(&BUSY_TEXT.to_string()));
         assert!(rec.texts.contains(&"開けません".to_string()));
+    }
+
+    #[test]
+    fn paints_the_canvas_with_checkerboard_and_bitmap() {
+        use crate::view::{CanvasView, ViewState};
+        let l = Layout::compute(Size::new(1400.0, 900.0), Scale(1.0));
+        let v = ViewState {
+            zoom: 4.0,
+            center: Point::new(50.0, 50.0),
+            fit: false,
+        };
+        let view = CanvasView::new(l.canvas, Size::new(100.0, 100.0), &v);
+        let dest = view.canvas_on_screen();
+        let model = FrameModel {
+            canvas: Some(CanvasModel {
+                view,
+                bitmap: Some(dest),
+            }),
+            ..FrameModel::default()
+        };
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        // 400 × 400 px of canvas: dark underneath, then 8 px light squares.
+        assert!(rec.fills.contains(&(dest, theme::CHECKER_DARK)));
+        let light = rec
+            .fills
+            .iter()
+            .filter(|(_, c)| *c == theme::CHECKER_LIGHT)
+            .count();
+        assert_eq!(light, 50 * 50 / 2);
+        assert_eq!(rec.bitmaps, vec![(dest, true)]);
+        assert_eq!(rec.clips, 0);
     }
 }

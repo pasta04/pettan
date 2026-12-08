@@ -158,17 +158,30 @@ fn source_kind(f: &IWICImagingFactory, g: GUID) -> SourceKind {
 
 /// Whether any registered decoder lists `ext` among its file extensions (spec 05 §9.1).
 fn decoder_registered_for(f: &IWICImagingFactory, ext: &str) -> bool {
+    decoder_extension_lists(f)
+        .iter()
+        .any(|list| extension_list_contains(list, ext))
+}
+
+/// The file extension lists (".jpg,.jpeg,…") of every registered decoder, for the "画像ファイル"
+/// filter of the open dialog (spec 05 §7.6). Empty when WIC is unavailable.
+pub fn decoder_extensions() -> Vec<String> {
+    factory().map(|f| decoder_extension_lists(&f)).unwrap_or_default()
+}
+
+fn decoder_extension_lists(f: &IWICImagingFactory) -> Vec<String> {
+    let mut out = Vec::new();
     // SAFETY: enumeration with buffers sized from the first call of each query.
     unsafe {
         let Ok(en) = f.CreateComponentEnumerator(WICDecoder.0 as u32, WICComponentEnumerateDefault.0 as u32)
         else {
-            return false;
+            return out;
         };
         loop {
             let mut item = [None];
             let mut fetched = 0u32;
             if en.Next(&mut item, Some(&mut fetched)).is_err() || fetched == 0 {
-                return false;
+                return out;
             }
             let Some(info) = item[0]
                 .take()
@@ -193,9 +206,7 @@ fn decoder_registered_for(f: &IWICImagingFactory, ext: &str) -> bool {
                 continue;
             }
             let list = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
-            if extension_list_contains(list.trim_end_matches('\0'), ext) {
-                return true;
-            }
+            out.push(list.trim_end_matches('\0').to_string());
         }
     }
 }

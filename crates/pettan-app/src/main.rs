@@ -16,18 +16,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if let Some(script) = &args.script {
-        // `--script` and `--ui-snapshot` arrive with T4-3 (spec 05 §12). Fail fast, without a
-        // dialog, so a test run never hangs.
-        let mut err = script.clone().into_os_string();
-        err.push(".err");
-        let _ = std::fs::write(err, "--script はまだ実装されていません(T4-3)\n");
-        std::process::exit(2);
-    }
-    if args.ui_snapshot.is_some() {
-        std::process::exit(2);
-    }
-
     // Step 2: single instance (spec 04 §1.1, 05 §12).
     let env_pipe = std::env::var("PETTAN_PIPE").ok();
     let test_pid = args.is_test_run().then(std::process::id);

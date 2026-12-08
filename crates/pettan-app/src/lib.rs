@@ -8,6 +8,8 @@ pub mod args;
 pub mod bench;
 pub mod instance;
 pub mod jobs;
+pub mod renderer;
+pub mod script;
 pub mod ui;
 pub mod view;
 pub mod wic;

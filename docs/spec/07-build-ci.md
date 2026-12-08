@@ -245,6 +245,9 @@ jobs:
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
   `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
   終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。
+  各スクリプトに渡す画像(`target/assets/` のファイル名)はスクリプト内の表に書く。表に無いスクリプトがあれば失敗にする。
+  スクリプト中の `${ASSETS}` は `target/assets` の絶対パス(区切りは `/`)に置き換えてから渡す(2 枚目以降の画像をスクリプトで開くため。
+  コマンドラインの複数の画像は並行してデコードされ、タブの順序が決まらない)。1 回が 120 秒を超えたら失敗にする。
 - **テスト用の画像はリポジトリに置かず、生成する**。`pettan-headless --make-asset <種類> <出力パス>` が
   `pettan_core::synth` を使って作る。種類: `photo_24mp`(6000×4000 の JPEG)、`scan_3items`(原稿 3 枚の合成スキャン、PNG)、
   `scan_text`(傾いた文書、PNG)、`gray16`(16 bit グレーの TIFF)。`scripts/make-assets.ps1` が全種類を `target/assets/` に作る。
