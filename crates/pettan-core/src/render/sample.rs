@@ -2,16 +2,60 @@
 
 use super::Quality;
 use crate::geom::{Affine, Point};
-use crate::image::Image;
+use crate::image::{Image, PixelFormat};
 
-/// Premultiplied texel; outside the image is transparent.
-#[inline]
-fn fetch(img: &Image, x: i64, y: i64) -> [f32; 4] {
-    if x < 0 || y < 0 || x >= img.width as i64 || y >= img.height as i64 {
-        return [0.0; 4];
+/// Fast texel access to one mip level.
+struct Src<'a> {
+    data: &'a [u8],
+    w: i64,
+    h: i64,
+    fmt: PixelFormat,
+}
+
+const INV255: f32 = 1.0 / 255.0;
+const INV65535: f32 = 1.0 / 65535.0;
+
+impl<'a> Src<'a> {
+    fn new(img: &'a Image) -> Self {
+        Src {
+            data: img.data(),
+            w: img.width as i64,
+            h: img.height as i64,
+            fmt: img.format,
+        }
     }
-    let p = img.rgba_f32(x as u32, y as u32);
-    [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
+
+    /// Premultiplied texel; outside the image is transparent.
+    #[inline(always)]
+    fn fetch(&self, x: i64, y: i64) -> [f32; 4] {
+        if x < 0 || y < 0 || x >= self.w || y >= self.h {
+            return [0.0; 4];
+        }
+        let p = (y * self.w + x) as usize;
+        match self.fmt {
+            PixelFormat::Rgba8 => {
+                let d = &self.data[p * 4..p * 4 + 4];
+                let a = d[3] as f32 * INV255;
+                let k = a * INV255;
+                [d[0] as f32 * k, d[1] as f32 * k, d[2] as f32 * k, a]
+            }
+            PixelFormat::Gray8 => {
+                let v = self.data[p] as f32 * INV255;
+                [v, v, v, 1.0]
+            }
+            PixelFormat::Rgba16 => {
+                let d = &self.data[p * 8..p * 8 + 8];
+                let s = |c: usize| u16::from_ne_bytes([d[2 * c], d[2 * c + 1]]) as f32;
+                let a = s(3) * INV65535;
+                let k = a * INV65535;
+                [s(0) * k, s(1) * k, s(2) * k, a]
+            }
+            PixelFormat::Gray16 => {
+                let v = u16::from_ne_bytes([self.data[p * 2], self.data[p * 2 + 1]]) as f32 * INV65535;
+                [v, v, v, 1.0]
+            }
+        }
+    }
 }
 
 #[inline]
@@ -48,7 +92,7 @@ pub(super) fn resample(
     } else {
         0
     };
-    let src = img.mip(level);
+    let src = Src::new(img.mip(level));
     let k = (1u64 << level) as f64;
     // Level-L coordinates: divide by 2^L.
     let m = m.then(&Affine::scale(1.0 / k, 1.0 / k));
@@ -60,7 +104,7 @@ pub(super) fn resample(
         for by in 0..bh {
             let row = &mut out[by * bw..(by + 1) * bw];
             for (bx, o) in row.iter_mut().enumerate() {
-                *o = fetch(src, bx as i64 + ox, by as i64 + oy);
+                *o = src.fetch(bx as i64 + ox, by as i64 + oy);
             }
         }
         return;
@@ -75,24 +119,24 @@ pub(super) fn resample(
             let u = p0.x + dx.x * bx as f64 - 0.5;
             let v = p0.y + dx.y * bx as f64 - 0.5;
             *o = match quality {
-                Quality::Preview => bilinear(src, u, v),
-                Quality::Final => bicubic(src, u, v),
+                Quality::Preview => bilinear(&src, u, v),
+                Quality::Final => bicubic(&src, u, v),
             };
         }
     }
 }
 
 #[inline]
-fn bilinear(img: &Image, u: f64, v: f64) -> [f32; 4] {
+fn bilinear(img: &Src, u: f64, v: f64) -> [f32; 4] {
     let x0 = u.floor();
     let y0 = v.floor();
     let fx = (u - x0) as f32;
     let fy = (v - y0) as f32;
     let (x0, y0) = (x0 as i64, y0 as i64);
-    let a = fetch(img, x0, y0);
-    let b = fetch(img, x0 + 1, y0);
-    let c = fetch(img, x0, y0 + 1);
-    let d = fetch(img, x0 + 1, y0 + 1);
+    let a = img.fetch(x0, y0);
+    let b = img.fetch(x0 + 1, y0);
+    let c = img.fetch(x0, y0 + 1);
+    let d = img.fetch(x0 + 1, y0 + 1);
     let mut o = [0.0; 4];
     for i in 0..4 {
         let top = a[i] + (b[i] - a[i]) * fx;
@@ -103,7 +147,7 @@ fn bilinear(img: &Image, u: f64, v: f64) -> [f32; 4] {
 }
 
 #[inline]
-fn bicubic(img: &Image, u: f64, v: f64) -> [f32; 4] {
+fn bicubic(img: &Src, u: f64, v: f64) -> [f32; 4] {
     let x0 = u.floor();
     let y0 = v.floor();
     let wx = catmull_rom(u - x0);
@@ -119,7 +163,7 @@ fn bicubic(img: &Image, u: f64, v: f64) -> [f32; 4] {
             if w == 0.0 {
                 continue;
             }
-            let t = fetch(img, x0 + i as i64 - 1, y0 + j as i64 - 1);
+            let t = img.fetch(x0 + i as i64 - 1, y0 + j as i64 - 1);
             for c in 0..4 {
                 o[c] += w * t[c];
             }

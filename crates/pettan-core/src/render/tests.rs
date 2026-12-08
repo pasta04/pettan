@@ -293,3 +293,70 @@ fn rejects_bad_scale() {
     };
     assert!(render(&s, &req, &no_cancel()).is_err());
 }
+
+#[test]
+fn band_split_matches_single_band() {
+    // Spec 02 §10: spatial filters across band boundaries give the same result as one band.
+    use crate::model::{Adjustments, BinarizeMethod};
+    let img = crate::synth_texture_for_tests(97, 300);
+    let mut s = state_of(img);
+    let mut adj = Adjustments {
+        denoise: 60.0,
+        sharpen: 80.0,
+        contrast: 20.0,
+        ..Default::default()
+    };
+    adj.binarize.enabled = true;
+    adj.binarize.method = BinarizeMethod::Adaptive;
+    adj.binarize.radius = 6.0;
+    adj.binarize.softness = 50.0;
+    if let LayerKind::Image { adjust, .. } = &mut s.layers[0].kind {
+        *adjust = adj.clone();
+    }
+    // An adjustment layer on top chains another spatial filter.
+    s.layers.push(Layer {
+        id: 2,
+        name: "adj".into(),
+        visible: true,
+        opacity: 0.7,
+        blend: BlendMode::Normal,
+        kind: LayerKind::Adjustment {
+            adjust: Adjustments {
+                sharpen: 50.0,
+                ..Default::default()
+            },
+        },
+    });
+    let req = RenderRequest::full(&s, Quality::Final, OutFormat::Rgba16);
+    let split = render(&s, &req, &no_cancel()).unwrap();
+    let (w, h) = req.output_size();
+    let single = render_band(&s, &req, w as usize, 0, h as usize).unwrap();
+    let mut whole = vec![0u8; w as usize * h as usize * 8];
+    write_band(&single, &mut whole, w as usize, h as usize, OutFormat::Rgba16);
+    assert_eq!(split.data(), &whole[..]);
+}
+
+#[test]
+fn binarized_preview_supersamples() {
+    use crate::model::Adjustments;
+    // 1-px dark lines every 4 px: at scale 0.25 a plain render would alias them away or not.
+    let w = 400u32;
+    let d: Vec<u8> = (0..w * 40)
+        .map(|i| if (i % w).is_multiple_of(4) { 20 } else { 230 })
+        .collect();
+    let mut s = state_of(Image::new(w, 40, PixelFormat::Gray8, d).unwrap());
+    let mut adj = Adjustments::default();
+    adj.binarize.enabled = true;
+    if let LayerKind::Image { adjust, .. } = &mut s.layers[0].kind {
+        *adjust = adj;
+    }
+    let req = RenderRequest {
+        scale: 0.25,
+        ..RenderRequest::full(&s, Quality::Preview, OutFormat::Rgba8)
+    };
+    let out = render(&s, &req, &no_cancel()).unwrap();
+    assert_eq!((out.width, out.height), (100, 10));
+    // Lines remain visible as grey (not pure white) after averaging.
+    let min = (0..100).map(|x| out.sample(x, 5, 0)).min().unwrap();
+    assert!(min < 255);
+}

@@ -153,7 +153,8 @@ pub trait Codec: Send + Sync {
     }
 }
 
-pub(crate) fn io_error(path: &Path, e: &std::io::Error) -> Error {
+/// Maps an I/O error on `path` to a pettan error with a Japanese message.
+pub fn io_error(path: &Path, e: &std::io::Error) -> Error {
     match e.kind() {
         std::io::ErrorKind::NotFound => {
             Error::not_found(format!("ファイルが見つかりません: {}", path.display()))
