@@ -7,13 +7,13 @@ use crate::ui::input::{Key, Modifiers, MouseButton};
 use crate::ui::overlay;
 use crate::ui::toolbar::{ToolButton, ToolbarLayout, ToolbarModel};
 use crate::ui::tools::crop::{self, CropHit};
-use crate::ui::tools::{straighten, tool_shortcut, CropModel, ToolShortcut, ToolsModel};
+use crate::ui::tools::{straighten, tool_shortcut, CropModel, OutsideModel, ToolShortcut, ToolsModel};
 use crate::ui::Part;
 use pettan_core::command::{Command, Tool};
 use pettan_core::geom::{Point, RotRect};
 use pettan_core::history::Origin;
 use pettan_core::model::{DocId, Frame};
-use pettan_core::ops::RotateMode;
+use pettan_core::ops::{self, RotateMode};
 
 /// A crop frame the user has changed, for the document and frame it was drawn on. When
 /// either differs (another tab, or the frame changed by a crop, undo or rotation), the
@@ -97,7 +97,22 @@ impl App {
             line,
             regions,
             move_handles: self.move_handles(),
+            outside: self.outside_model(),
         }
+    }
+
+    /// The original extent and the shade around the canvas while the crop or straighten
+    /// tool is active (spec 05 §6.3).
+    fn outside_model(&self) -> Option<OutsideModel> {
+        if !self.shows_outside() {
+            return None;
+        }
+        let state = &self.session.doc(self.session.active?)?.state;
+        let to_canvas = state.frame.base_to_canvas();
+        Some(OutsideModel {
+            extent: ops::original_extent(state).corners().map(|c| to_canvas.apply(c)),
+            shade_canvas: (self.view.tool == Tool::Straighten).then_some(state.frame.size),
+        })
     }
 
     /// The crop frame of the active document while the crop tool is active.

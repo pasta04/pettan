@@ -11,6 +11,9 @@ pub struct CanvasModel {
     /// Where the latest render result goes, in window pixels: the canvas area it covers
     /// under the current view. `None` until a result for this document arrives.
     pub bitmap: Option<Rect>,
+    /// The area around the canvas is shown too (crop and straighten tools, spec 05 §6.3):
+    /// the checkerboard fills the whole viewport and the bitmap is not clipped to the canvas.
+    pub outside: bool,
 }
 
 impl CanvasModel {
@@ -48,17 +51,30 @@ pub fn checker_cells(area: Rect, ox: f64, oy: f64, cell: f64) -> Vec<Rect> {
 /// Draws the canvas of the active document inside its viewport.
 pub fn paint_canvas(p: &mut dyn Painter, m: &CanvasModel, scale: Scale) {
     let vp = m.view.viewport;
-    let Some(visible) = m.view.canvas_on_screen().intersect(&vp) else {
+    let area = if m.outside {
+        Some(vp).filter(|r| !r.is_empty())
+    } else {
+        m.view.canvas_on_screen().intersect(&vp)
+    };
+    let Some(area) = area else {
         return;
     };
     p.push_clip(vp);
-    p.fill_rect(visible, theme::CHECKER_DARK);
+    p.fill_rect(area, theme::CHECKER_DARK);
     let o = m.view.origin();
-    for r in checker_cells(visible, o.x, o.y, scale.px(theme::CHECKER_CELL).max(1.0)) {
+    for r in checker_cells(area, o.x, o.y, scale.px(theme::CHECKER_CELL).max(1.0)) {
         p.fill_rect(r, theme::CHECKER_LIGHT);
     }
     if let Some(dest) = m.bitmap {
+        // Outside the crop and straighten tools only the canvas is shown, even while the
+        // last result still covers more (just after leaving those tools).
+        if !m.outside {
+            p.push_clip(area);
+        }
         p.draw_canvas_bitmap(dest, 1.0, m.nearest());
+        if !m.outside {
+            p.pop_clip();
+        }
     }
     p.pop_clip();
 }

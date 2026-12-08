@@ -406,6 +406,60 @@ fn zooming_in_renders_only_the_visible_part() {
 }
 
 #[test]
+fn crop_and_straighten_tools_render_around_the_canvas() {
+    // Issue #10: a crop of a larger image; the crop tool shows the pixels outside it.
+    let (mut h, renders) = windowed("render-outside");
+    h.open("o.png", 1000, 800);
+    h.send(
+        json!({"type": "crop", "rect": {"x": 100, "y": 100, "width": 200, "height": 100}}),
+        Origin::Ui,
+    );
+    renders.take();
+    // Move tool: only the canvas.
+    let c = h.app.frame_model().canvas.unwrap();
+    assert!(!c.outside);
+    assert!(h.app.frame_model().tools.outside.is_none());
+
+    h.send(json!({"type": "set_tool", "tool": "crop"}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs.len(), 1);
+    // At 100% around (100, 50): the viewport (1068 × 842) limited to the image, which lies
+    // at (-100, -100)–(900, 700) in canvas pixels.
+    assert_eq!(reqs[0].region, Rect::new(-100.0, -100.0, 734.0, 571.0));
+    let v = rendered(&reqs[0], true);
+    let RenderResult::Image(img) = &v else { panic!() };
+    // Canvas (-50, -50) is outside the canvas but on the image: opaque.
+    let i = ((50 * img.width + 50) * 4) as usize;
+    assert_eq!(img.pixels[i + 3], 255);
+    h.app.render_done(v);
+    let m = h.app.frame_model();
+    assert!(m.canvas.unwrap().outside);
+    let o = m.tools.outside.unwrap();
+    assert!(
+        o.shade_canvas.is_none(),
+        "the crop tool shades outside its own frame"
+    );
+    assert!(o.extent[0].dist(Point::new(-100.0, -100.0)) < 1e-9);
+    assert!(o.extent[2].dist(Point::new(900.0, 700.0)) < 1e-9);
+    // Dragging the crop frame changes no render input: no new request.
+    h.app.tool_mouse_down(Point::new(600.0, 400.0), mods());
+    h.app.tool_mouse_move(Point::new(560.0, 380.0));
+    assert!(renders.take().is_empty());
+    h.app.tool_cancel_drag();
+
+    // Straighten: the same region, the canvas shaded.
+    h.send(json!({"type": "set_tool", "tool": "straighten"}), Origin::Ui);
+    assert!(renders.take().is_empty(), "same region, same revision");
+    let o = h.app.frame_model().tools.outside.unwrap();
+    assert_eq!(o.shade_canvas, Some(Size::new(200.0, 100.0)));
+
+    // Back to the move tool: the canvas only again.
+    h.send(json!({"type": "set_tool", "tool": "move"}), Origin::Ui);
+    let reqs = renders.take();
+    assert_eq!(reqs[0].region, Rect::new(0.0, 0.0, 200.0, 100.0));
+}
+
+#[test]
 fn switching_tabs_waits_for_the_new_document() {
     let (mut h, renders) = windowed("render-tabs");
     let a = h.open("a.png", 300, 200);

@@ -9,10 +9,10 @@ pub mod straighten;
 
 use super::input::{Key, Modifiers};
 use super::toolbar::{ToolButton, ToolbarModel};
-use super::{overlay, Painter, Scale};
+use super::{overlay, Color, Painter, Scale};
 use crate::view::CanvasView;
 use pettan_core::command::Tool;
-use pettan_core::geom::{Point, RotRect};
+use pettan_core::geom::{Point, RotRect, Size};
 use pettan_core::model::Region;
 
 /// What the toolbar and the tools show in a frame.
@@ -27,6 +27,61 @@ pub struct ToolsModel {
     pub regions: Vec<Region>,
     /// Handles of the selected image layer for the move tool, in window pixels (spec 05 §8.1).
     pub move_handles: Option<[Point; 8]>,
+    /// What the crop and straighten tools show around the canvas (spec 05 §6.3).
+    pub outside: Option<OutsideModel>,
+}
+
+/// The area around the canvas while the crop or straighten tool is active (spec 05 §6.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutsideModel {
+    /// Corners of the original extent (spec 01 §5) in canvas coordinates, outlined faintly.
+    pub extent: [Point; 4],
+    /// Darken everything outside a canvas of this size (straighten tool; the crop tool
+    /// darkens outside its own frame instead).
+    pub shade_canvas: Option<Size>,
+}
+
+/// The faint outline of the original extent (spec 05 §6.3).
+pub const EXTENT_COLOR: Color = Color {
+    r: 255,
+    g: 255,
+    b: 255,
+    a: 120,
+};
+const EXTENT_SHADOW: Color = Color {
+    r: 0,
+    g: 0,
+    b: 0,
+    a: 70,
+};
+
+/// The canvas `size` as corner points (top-left, top-right, bottom-right, bottom-left).
+pub fn canvas_corners(size: Size) -> [Point; 4] {
+    [
+        Point::new(0.0, 0.0),
+        Point::new(size.width, 0.0),
+        Point::new(size.width, size.height),
+        Point::new(0.0, size.height),
+    ]
+}
+
+/// Darkens outside the canvas for the straighten tool (the crop tool shades its own frame).
+fn paint_outside_shade(p: &mut dyn Painter, cv: &CanvasView, o: &OutsideModel) {
+    if let Some(size) = o.shade_canvas {
+        let corners = canvas_corners(size).map(|c| cv.to_screen(c));
+        p.polygon(
+            &crop::shade_outline(cv.viewport, &corners),
+            Some(crop::SHADE),
+            None,
+        );
+    }
+}
+
+fn paint_extent(p: &mut dyn Painter, cv: &CanvasView, o: &OutsideModel, scale: Scale) {
+    let pts = o.extent.map(|c| cv.to_screen(c));
+    let thin = scale.line(1.0);
+    p.polygon(&pts, None, Some((EXTENT_SHADOW, thin * 3.0)));
+    p.polygon(&pts, None, Some((EXTENT_COLOR, thin)));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -71,15 +126,22 @@ pub fn tool_shortcut(key: Key, m: Modifiers) -> Option<ToolShortcut> {
     })
 }
 
-/// Draws regions, the crop frame and the straighten line over the canvas viewport.
+/// Draws the shade outside the canvas, regions, the crop frame, the original extent and the
+/// straighten line over the canvas viewport.
 pub fn paint_overlays(p: &mut dyn Painter, cv: &CanvasView, m: &ToolsModel, scale: Scale) {
     if cv.viewport.is_empty() {
         return;
     }
     p.push_clip(cv.viewport);
+    if let Some(o) = &m.outside {
+        paint_outside_shade(p, cv, o);
+    }
     overlay::paint_regions(p, cv, &m.regions, scale);
     if let Some(c) = &m.crop {
         crop::paint_crop(p, cv, &c.rect, c.rotating, scale);
+    }
+    if let Some(o) = &m.outside {
+        paint_extent(p, cv, o, scale);
     }
     if let Some((a, b)) = m.line {
         straighten::paint_line(p, a, b, scale);
@@ -101,6 +163,69 @@ mod tests {
     };
     const SHIFT: Modifiers = Modifiers { shift: true, ..NONE };
     const CTRL: Modifiers = Modifiers { ctrl: true, ..NONE };
+
+    /// Records polygons only.
+    #[derive(Default)]
+    struct Polys(Vec<(Vec<Point>, Option<Color>, Option<Color>)>);
+
+    impl Painter for Polys {
+        fn fill_rect(&mut self, _: pettan_core::geom::Rect, _: Color) {}
+        fn stroke_rect(&mut self, _: pettan_core::geom::Rect, _: Color, _: f64) {}
+        fn fill_rounded_rect(&mut self, _: pettan_core::geom::Rect, _: f64, _: Color) {}
+        fn line(&mut self, _: Point, _: Point, _: Color, _: f64) {}
+        fn polygon(&mut self, pts: &[Point], fill: Option<Color>, stroke: Option<(Color, f64)>) {
+            self.0.push((pts.to_vec(), fill, stroke.map(|s| s.0)));
+        }
+        fn text(&mut self, _: &str, _: pettan_core::geom::Rect, _: super::super::TextStyle, _: Color) {}
+        fn measure_text(&mut self, _: &str, _: super::super::TextStyle) -> Size {
+            Size::new(0.0, 0.0)
+        }
+        fn push_clip(&mut self, _: pettan_core::geom::Rect) {}
+        fn pop_clip(&mut self) {}
+        fn draw_canvas_bitmap(&mut self, _: pettan_core::geom::Rect, _: f64, _: bool) {}
+    }
+
+    #[test]
+    fn straighten_shades_the_canvas_outside_and_outlines_the_extent() {
+        use crate::view::ViewState;
+        let vp = pettan_core::geom::Rect::new(0.0, 0.0, 400.0, 300.0);
+        let v = ViewState {
+            zoom: 1.0,
+            center: Point::new(50.0, 25.0),
+            fit: false,
+        };
+        let cv = CanvasView::new(vp, Size::new(100.0, 50.0), &v);
+        let extent = canvas_corners(Size::new(300.0, 200.0)).map(|p| p - Point::new(100.0, 75.0));
+        let m = ToolsModel {
+            outside: Some(OutsideModel {
+                extent,
+                shade_canvas: Some(Size::new(100.0, 50.0)),
+            }),
+            ..ToolsModel::default()
+        };
+        let mut rec = Polys::default();
+        paint_overlays(&mut rec, &cv, &m, Scale(1.0));
+        // The shade: the viewport with the canvas (on screen) as a hole.
+        let (pts, fill, _) = &rec.0[0];
+        assert_eq!(*fill, Some(crop::SHADE));
+        let hole = canvas_corners(Size::new(100.0, 50.0)).map(|c| cv.to_screen(c));
+        assert!(hole.iter().all(|h| pts.contains(h)));
+        // The extent outline, drawn last.
+        let (pts, fill, stroke) = rec.0.last().unwrap();
+        assert_eq!((*fill, *stroke), (None, Some(EXTENT_COLOR)));
+        assert_eq!(pts[0], cv.to_screen(extent[0]));
+        // The crop tool shades its own frame instead.
+        let m = ToolsModel {
+            outside: Some(OutsideModel {
+                extent,
+                shade_canvas: None,
+            }),
+            ..ToolsModel::default()
+        };
+        let mut rec = Polys::default();
+        paint_overlays(&mut rec, &cv, &m, Scale(1.0));
+        assert!(rec.0.iter().all(|(_, fill, _)| fill.is_none()));
+    }
 
     #[test]
     fn keys_of_the_tools() {

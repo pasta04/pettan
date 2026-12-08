@@ -18,7 +18,8 @@ pub fn render(state: &DocState, req: &RenderRequest, cancel: &AtomicBool) -> Res
 
 - 出力の大きさは `(ceil(region.width · scale), ceil(region.height · scale))`、それぞれ 1 以上。
 - 出力ピクセル `(i, j)` の中心は、キャンバスの点 `(region.x + (i + 0.5)/scale, region.y + (j + 0.5)/scale)` に対応する。
-- `region` はキャンバスの外にはみ出してよい。キャンバスの外は透明(RGBA すべて 0)。
+- `region` はキャンバスの外にはみ出してよい。レンダラーはフレームで切り取らない: キャンバスの外でも、レイヤーの画素があればそれを描き、
+  無ければ透明(RGBA すべて 0)。書き出しなどはキャンバスの範囲だけを `region` にする。切り抜きツールと水平化ツールの表示(05 §6.3)はこれを使ってキャンバスの外を見せる。
 - `Bgra8Premul` は Direct2D に渡すための形式(`Image` ではなく `Vec<u8>` を返す別関数 `render_bgra` として実装してよい)。
 - `cancel` が真になったら `Cancelled` を返す。バンド(§2)の開始ごとに確認する。
 - 拡大表示(ズーム > 100%)は呼び出し側が `scale = 1` の結果を引き伸ばす。レンダラーは拡大しない。

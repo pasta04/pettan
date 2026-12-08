@@ -1,0 +1,4 @@
+{"type":"rotate","angle":5,"mode":"crop"}
+{"type":"rotate","angle":-2,"mode":"crop"}
+{"type":"set_tool","tool":"straighten"}
+{"type":"set_zoom","value":0.35}
