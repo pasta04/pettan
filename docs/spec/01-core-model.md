@@ -603,7 +603,7 @@ Region = { index, cx, cy, width, height, angle, confidence }   // index は 1 �
 | `set_zoom` | `mode`: `"fit" \| "actual" \| "in" \| "out"`, または `value: number` | 表示 | `{zoom}` |
 | `nudge_zoom` | `steps: int` | 表示 | `{zoom}` |
 | `set_compare` | `on: bool` | 表示 | `{}` |
-| `set_tool` | `tool`: `"move" \| "crop" \| "straighten"` | 表示 | `{}` |
+| `set_tool` | `tool`: `"hand" \| "move" \| "crop" \| "straighten"` | 表示 | `{}` |
 | `set_show_regions` | `on?: bool`(省略で切り替え) | 表示 | `{on}` |
 | `begin_gesture` / `end_gesture` | — | 即 | `{}` |
 

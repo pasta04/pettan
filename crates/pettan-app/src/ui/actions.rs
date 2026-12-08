@@ -111,12 +111,13 @@ impl Action {
             Action::ZoomOut => "-",
             Action::RotateCw => "R",
             Action::RotateCcw => "Shift+R",
-            Action::FlipHorizontal => "H",
-            Action::FlipVertical => "Shift+H",
+            Action::FlipHorizontal => "F",
+            Action::FlipVertical => "Shift+F",
             Action::ToggleCompare => "\\",
             Action::ToggleRegions => "D",
             Action::AutoExtract => "Ctrl+D",
             Action::AutoStraighten => "Ctrl+L",
+            Action::Tool(Tool::Hand) => "H",
             Action::Tool(Tool::Move) => "V",
             Action::Tool(Tool::Crop) => "C",
             Action::Tool(Tool::Straighten) => "S",
@@ -126,7 +127,7 @@ impl Action {
 }
 
 /// The keyboard table of spec 05 §7.5, except the keys of the toolbar and the tools
-/// (`V` `C` `S` `R` `H` `D`, `Ctrl+D`, `Ctrl+L`, `Enter`, `Esc`), which
+/// (`H` `V` `C` `S` `R` `F` `D`, `Ctrl+D`, `Ctrl+L`, `Enter`, `Esc`), which
 /// [`super::tools::tool_shortcut`] owns. `\` (compare) and the arrows (move tool) are handled
 /// by the app directly because they depend on the key being held or the tool. The labels of
 /// [`Action::shortcut_label`] still cover every key, for the menus.
@@ -270,6 +271,7 @@ mod tests {
             Key::Char('V'),
             Key::Char('R'),
             Key::Char('H'),
+            Key::Char('F'),
             Key::Char('D'),
             Key::Char('L'),
             Key::Char('0'),

@@ -334,7 +334,7 @@ State = {
     selected_layer_id,
     adjustments: Adjustments, // 選択中のレイヤーの値
     compare: bool,
-    tool: "move" | "crop" | "straighten"
+    tool: "hand" | "move" | "crop" | "straighten"
   }
 }
 ```

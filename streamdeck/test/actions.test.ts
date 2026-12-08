@@ -264,6 +264,8 @@ describe("key actions (spec 06 §4.1)", () => {
 		await new CloseAction(asClient()).onKeyDown(ev(key, {}));
 		await new ZoomAction(asClient()).onKeyDown(ev(key, { mode: "out" }));
 		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "crop" }));
+		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "hand" }));
+		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "pan" }));
 		expect(client.commands).toEqual([
 			{ type: "flip", axis: "vertical" },
 			{ type: "redo" },
@@ -272,6 +274,9 @@ describe("key actions (spec 06 §4.1)", () => {
 			{ type: "close_document" },
 			{ type: "set_zoom", mode: "out" },
 			{ type: "set_tool", tool: "crop" },
+			{ type: "set_tool", tool: "hand" },
+			// Unknown values fall back to the default.
+			{ type: "set_tool", tool: "move" },
 		]);
 	});
 

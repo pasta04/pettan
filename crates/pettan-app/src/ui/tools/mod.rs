@@ -110,13 +110,14 @@ pub fn tool_shortcut(key: Key, m: Modifiers) -> Option<ToolShortcut> {
     let shift_only = m.shift && !m.ctrl && !m.alt;
     let ctrl_only = m.ctrl && !m.shift && !m.alt;
     Some(match key {
+        Key::Char('H') if plain => Button(ToolButton::Tool(Tool::Hand)),
         Key::Char('V') if plain => Button(ToolButton::Tool(Tool::Move)),
         Key::Char('C') if plain => Button(ToolButton::Tool(Tool::Crop)),
         Key::Char('S') if plain => Button(ToolButton::Tool(Tool::Straighten)),
         Key::Char('R') if plain => Button(ToolButton::RotateRight),
         Key::Char('R') if shift_only => Button(ToolButton::RotateLeft),
-        Key::Char('H') if plain => Button(ToolButton::FlipHorizontal),
-        Key::Char('H') if shift_only => Button(ToolButton::FlipVertical),
+        Key::Char('F') if plain => Button(ToolButton::FlipHorizontal),
+        Key::Char('F') if shift_only => Button(ToolButton::FlipVertical),
         Key::Char('D') if plain => ToggleRegions,
         Key::Char('D') if ctrl_only => Button(ToolButton::AutoExtract),
         Key::Char('L') if ctrl_only => Button(ToolButton::AutoStraighten),
@@ -251,10 +252,15 @@ mod tests {
         assert_eq!(tool_shortcut(k('R'), SHIFT), Some(Button(ToolButton::RotateLeft)));
         assert_eq!(
             tool_shortcut(k('H'), NONE),
+            Some(Button(ToolButton::Tool(Tool::Hand)))
+        );
+        assert_eq!(tool_shortcut(k('H'), SHIFT), None);
+        assert_eq!(
+            tool_shortcut(k('F'), NONE),
             Some(Button(ToolButton::FlipHorizontal))
         );
         assert_eq!(
-            tool_shortcut(k('H'), SHIFT),
+            tool_shortcut(k('F'), SHIFT),
             Some(Button(ToolButton::FlipVertical))
         );
         assert_eq!(tool_shortcut(k('D'), NONE), Some(ToggleRegions));

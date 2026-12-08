@@ -211,7 +211,7 @@
 			"Name": "ツール切り替え",
 			"UUID": "com.pasta04.pettan.tool",
 			"Icon": "imgs/actions/tool/icon",
-			"Tooltip": "移動、切り抜き、水平補正のツールを選びます。",
+			"Tooltip": "手のひら、移動、切り抜き、水平補正のツールを選びます。",
 			"Controllers": [
 				"Keypad"
 			],

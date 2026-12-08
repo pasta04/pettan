@@ -110,7 +110,7 @@ UUID は `com.pasta04.pettan.<下の名前>`。設定はプロパティインス
 | `close` | タブを閉じる | — | `close_document {}`(未保存なら本体が失敗を返す → 警告表示) |
 | `zoom` | ズーム | `mode`: `fit` / `actual` / `in` / `out` | `set_zoom {mode}` |
 | `compare` | 補正前を表示 | `behavior`: `hold`(押している間)/ `toggle` | `set_compare {on}`。`hold` は keyDown で真、keyUp で偽 |
-| `tool` | ツール切り替え | `tool`: `move` / `crop` / `straighten` | `set_tool {tool}` |
+| `tool` | ツール切り替え | `tool`: `hand` / `move` / `crop` / `straighten`(既定 `move`) | `set_tool {tool}` |
 | `export` | クイック書き出し | `format`、`quality` | `export_quick {format, quality}` |
 | `launch` | pettan を起動 | `path`(pettan.exe の場所) | `child_process.spawn(path, {detached: true})`。起動済みなら何もしない |
 

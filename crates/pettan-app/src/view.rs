@@ -57,7 +57,8 @@ pub struct AppView {
 impl Default for AppView {
     fn default() -> Self {
         AppView {
-            tool: Tool::Move,
+            // Looking around must not move layers by accident (spec 05 §5, §8.4).
+            tool: Tool::Hand,
             compare: false,
             show_regions: false,
             views: HashMap::new(),

@@ -195,8 +195,8 @@ impl App {
             Tool::Straighten => {
                 self.ui.tools.drag = Some(ToolDrag::Line { from: pos, to: pos });
             }
-            // The move tool comes with T5-3.
-            Tool::Move => return false,
+            // The move tool has its own drag (app/move_tool.rs); the hand tool pans (app/input.rs).
+            Tool::Move | Tool::Hand => return false,
         }
         self.redraw = true;
         true

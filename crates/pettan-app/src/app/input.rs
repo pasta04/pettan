@@ -18,7 +18,7 @@ use pettan_core::model::DocId;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Drag {
-    /// Moving the canvas with `Space` + drag or the middle button.
+    /// Moving the canvas with the hand tool, `Space` + drag or the middle button.
     Pan { last: Point, button: MouseButton },
     /// A press on a document tab; reorders after moving (spec 05 §7.2).
     Tab { doc: DocId, start: Point, moving: bool },
@@ -210,7 +210,9 @@ impl App {
                 effect
             }
             Some(Part::Canvas) => {
-                let pan = button == MouseButton::Middle || (button == MouseButton::Left && self.ui.space);
+                // The hand tool pans with the left button (spec 05 §8.4).
+                let pan = button == MouseButton::Middle
+                    || (button == MouseButton::Left && (self.ui.space || self.view.tool == Tool::Hand));
                 if pan && self.canvas_view().is_some() {
                     self.ui.drag = Some(Drag::Pan { last: pos, button });
                     self.render.interactive = true;

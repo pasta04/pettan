@@ -325,8 +325,17 @@ fn shortcuts_rotate_flip_compare_and_tools() {
     assert_eq!(h.app.session.doc(id).unwrap().state.canvas_width(), 100);
     key_down(&mut h, Key::Char('R'), shift());
     assert_eq!(h.app.session.doc(id).unwrap().state.canvas_width(), 200);
-    key_down(&mut h, Key::Char('H'), mods());
+    key_down(&mut h, Key::Char('F'), mods());
     assert!(h.app.session.doc(id).unwrap().state.frame.flip_h);
+    // H is the hand tool, the default (spec 05 §7.5).
+    assert_eq!(h.app.view.tool, Tool::Hand);
+    key_down(&mut h, Key::Char('V'), mods());
+    key_down(&mut h, Key::Char('H'), mods());
+    assert_eq!(h.app.view.tool, Tool::Hand);
+    assert!(
+        h.app.session.doc(id).unwrap().state.frame.flip_h,
+        "H does not flip"
+    );
     // "\" shows the uncorrected image while held.
     key_down(&mut h, Key::Backslash, mods());
     assert!(h.app.view.compare);
@@ -449,6 +458,8 @@ fn layer_panel_add_select_hide_rename_reorder_delete() {
 #[test]
 fn move_tool_drags_scales_and_nudges_the_selected_image_layer() {
     let (mut h, _r, id) = editor("edit-move");
+    assert!(h.app.move_handles().is_none(), "the hand tool shows no handles");
+    h.send(json!({"type": "set_tool", "tool": "move"}), Origin::Ui);
     let layer = |h: &Harness| h.app.session.doc(id).unwrap().state.layers[0].clone();
     let transform = |h: &Harness| match layer(h).kind {
         LayerKind::Image { transform, .. } => transform,
@@ -601,6 +612,7 @@ fn a_real_double_click_on_a_slider_resets_it_in_one_step() {
 #[test]
 fn the_panel_and_the_move_tool_wait_for_a_loading_preview() {
     let (mut h, _r, _) = editor("edit-preview");
+    h.send(json!({"type": "set_tool", "tool": "move"}), Origin::Ui);
     assert!(h.app.panel_model().has_doc && h.app.move_handles().is_some());
     let path = h.png("big.png", 400, 200);
     h.send(json!({"type": "open_image", "path": path}), Origin::Ui);

@@ -269,7 +269,7 @@ fn control_execute_and_subscribe() {
     let state = &by_id(1)["result"];
     assert_eq!(state["document_count"], 1);
     assert_eq!(state["active"]["adjustments"]["contrast"], 0.0);
-    assert_eq!(state["active"]["tool"], "move");
+    assert_eq!(state["active"]["tool"], "hand");
     assert_eq!(state["active"]["can_undo"], false);
     assert!(by_id(2)["result"].is_object());
     let preview = &by_id(4)["result"];
