@@ -470,6 +470,7 @@ pub struct OutputImage { pub bytes: Vec<u8>, pub mime_type: &'static str }
 | `get_document_info` | — | 即 | — | `DocInfo` |
 | `activate_document` | `document_id`(必須) | 即 | — | `{}` |
 | `close_document` | `discard? = false` | 即 | — | `{}`。未保存で `discard` が偽なら `unsaved_changes` |
+| `move_document` | `index`(必須) | 即 | — | `{index}`。タブの並び順を変える(0 が左端。範囲外は端に丸める)。未保存の印は付けない |
 | `export` | `path`, `format?`, `quality? = 92`, `bit_depth? = "auto"`, `overwrite? = false`, `background? = "#ffffff"` | J | — | `{path, width, height, bytes, format, bit_depth}` |
 | `export_quick` | `format? = "jpeg"`, `quality? = 92` | J | — | `export` と同じ |
 | `get_preview` | `max_size? = 1568`, `region?: Rect`, `overlay? = "none"`, `adjustments? = true` | J | — | `Preview`(下記) |

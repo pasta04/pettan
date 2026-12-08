@@ -2,21 +2,22 @@
 //! §6.2, §7, §12). Only Win32 plumbing lives here: what to draw and how to react is decided
 //! by `App` and `ui`.
 
-use crate::app::{App, Request};
+use crate::app::{App, QuitPlan, Request};
 use crate::args::Args;
 use crate::bench::StartupTimes;
 use crate::ipc::{self, control::StateHub, UiMessage, UiPort};
-use crate::jobs::{JobDone, WorkerPool};
+use crate::jobs::{ImageDone, JobDone, WorkerPool};
 use crate::renderer::{RenderResult, RenderThread};
 use crate::script::{Script, ScriptStatus};
-use crate::ui::input::{Effect, Input, Key, Modifiers, MouseButton};
+use crate::ui::input::{AfterExport, Effect, Input, Key, Modifiers, MouseButton, SaveRequest};
 use crate::ui::{self, theme, Scale};
 use crate::win::d2d::{self, Graphics, WindowTarget};
 use crate::win::wic::WicCodec;
-use crate::win::{dialog, pipe, sys};
+use crate::win::{clipboard, dialog, menu, pipe, sys};
 use pettan_core::command::{Command, NewLayerKind};
 use pettan_core::geom::{Point, Size};
 use pettan_core::history::Origin;
+use pettan_core::model::DocId;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -75,6 +76,8 @@ struct Shell {
     hwnd: HWND,
     app: App,
     jobs: Receiver<JobDone>,
+    /// Copy and paste work of the workers (spec 05 §7.6).
+    images: Receiver<ImageDone>,
     renders: Receiver<RenderResult>,
     requests: Receiver<UiMessage>,
     /// The first pipe instance until the server starts after the first frame (spec 05 §2).
@@ -98,6 +101,12 @@ struct Shell {
     test: Option<TestRun>,
     exit_code: i32,
     fatal: Option<String>,
+    /// Ask about unsaved tabs before closing (not in test runs, spec 05 §7.6, §12).
+    confirm_close: bool,
+    /// Close without asking: the export chosen before quitting finished, or a fatal error.
+    force_close: bool,
+    /// The high half of a UTF-16 surrogate pair from `WM_CHAR`.
+    high_surrogate: Option<u16>,
 }
 
 thread_local! {
@@ -203,7 +212,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         let class = HSTRING::from(CLASS_NAME);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            // Double clicks reset sliders and rename layers (spec 05 §7.4).
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -257,12 +267,13 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
 
     // The pool and the render thread spawn their threads on first use (step 4), not here.
     let notify_hwnd = hwnd.0 as usize;
-    let (pool, jobs) = WorkerPool::new(
+    let (mut pool, jobs) = WorkerPool::new(
         WORKER_THREADS,
         Arc::new(WicCodec),
         Arc::new(sys::com_init_mta),
         Arc::new(move || post(HWND(notify_hwnd as *mut _), WM_APP_JOB_DONE)),
     );
+    let images = pool.take_image_results().expect("taken once");
     let (renderer, renders) = RenderThread::new(Arc::new(move || {
         post(HWND(notify_hwnd as *mut _), WM_APP_RENDER_DONE)
     }));
@@ -291,6 +302,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         hwnd,
         app,
         jobs,
+        images,
         renders,
         requests,
         listener,
@@ -310,6 +322,9 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         test,
         exit_code: 0,
         fatal: None,
+        confirm_close: !args.is_test_run(),
+        force_close: false,
+        high_surrogate: None,
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.on_size());
@@ -380,6 +395,19 @@ impl Shell {
             unsafe {
                 SetTimer(Some(self.hwnd), STATE_TIMER, ms, None);
             }
+        }
+        if let Some(bytes) = self.app.take_clipboard() {
+            // A copy finished on a worker (spec 05 §7.6).
+            if let Err(message) = bytes
+                .map_err(|e| e.message)
+                .and_then(|b| clipboard::write_dibv5(self.hwnd, &b))
+            {
+                self.app.show_toast(message, true);
+            }
+        }
+        if self.app.take_quit_request() {
+            self.force_close = true;
+            post(self.hwnd, WM_CLOSE);
         }
         if self.app.take_redraw() {
             invalidate(self.hwnd);
@@ -560,6 +588,7 @@ impl Shell {
     fn fail(&mut self, message: String) {
         self.fatal.get_or_insert(message);
         self.exit_code = 1;
+        self.force_close = true;
         post(self.hwnd, WM_CLOSE);
     }
 
@@ -569,6 +598,9 @@ impl Shell {
         }
         while let Ok(done) = self.jobs.try_recv() {
             self.app.finish(done);
+        }
+        while let Ok(done) = self.images.try_recv() {
+            self.app.finish_image(done);
         }
         self.check_images_done();
     }
@@ -631,7 +663,31 @@ impl Shell {
             // SAFETY: valid struct for the duration of the call.
             self.tracking_mouse = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
         }
-        self.app.input(Input::MouseMove { pos })
+        self.app.input(Input::MouseMove {
+            pos,
+            mods: modifiers(),
+        })
+    }
+
+    /// `WM_CHAR`: typed text for the field being edited, joining surrogate pairs.
+    fn char_input(&mut self, unit: u16) {
+        let c = match unit {
+            0xd800..=0xdbff => {
+                self.high_surrogate = Some(unit);
+                return;
+            }
+            0xdc00..=0xdfff => {
+                let Some(high) = self.high_surrogate.take() else {
+                    return;
+                };
+                char::decode_utf16([high, unit]).next().and_then(|r| r.ok())
+            }
+            _ => char::from_u32(unit as u32),
+        };
+        self.high_surrogate = None;
+        if let Some(c) = c.filter(|c| !c.is_control()) {
+            self.app.input(Input::Char(c));
+        }
     }
 }
 
@@ -729,6 +785,16 @@ fn map_key(vk: u16) -> Key {
         v if v == VK_OEM_MINUS.0 || v == VK_SUBTRACT.0 => Key::Minus,
         v if v == VK_RETURN.0 => Key::Enter,
         v if v == VK_ESCAPE.0 => Key::Escape,
+        v if v == VK_BACK.0 => Key::Backspace,
+        v if v == VK_DELETE.0 => Key::Delete,
+        v if v == VK_LEFT.0 => Key::Left,
+        v if v == VK_RIGHT.0 => Key::Right,
+        v if v == VK_UP.0 => Key::Up,
+        v if v == VK_DOWN.0 => Key::Down,
+        v if v == VK_HOME.0 => Key::Home,
+        v if v == VK_END.0 => Key::End,
+        // "\" is OEM_5 on US keyboards; Japanese ones also have it on OEM_102 (ろ).
+        v if v == VK_OEM_5.0 || v == VK_OEM_102.0 => Key::Backslash,
         _ => Key::Other,
     }
 }
@@ -740,6 +806,18 @@ fn button_down(hwnd: HWND, lparam: LPARAM, button: MouseButton) -> Option<Effect
         s.app.input(Input::MouseDown {
             pos: lparam_point(lparam),
             button,
+            mods: modifiers(),
+        })
+    })
+    .flatten()
+}
+
+fn double_click(hwnd: HWND, lparam: LPARAM) -> Option<Effect> {
+    // SAFETY: valid window; as for the first press.
+    unsafe { SetCapture(hwnd) };
+    with_shell(|s| {
+        s.app.input(Input::DoubleClick {
+            pos: lparam_point(lparam),
             mods: modifiers(),
         })
     })
@@ -759,29 +837,96 @@ fn button_up(lparam: LPARAM, button: MouseButton) -> Option<Effect> {
     r
 }
 
-/// Carries out an effect outside the borrow of the shell (spec 05 §4.1).
+/// Runs `f` (a dialog or a popup menu with its own message loop) with the `WM_APP_*`
+/// queues left alone, then catches up on what arrived meanwhile (spec 05 §4.1).
+fn modal<R>(hwnd: HWND, f: impl FnOnce() -> R) -> R {
+    with_shell(|s| s.modal_depth += 1);
+    let r = f();
+    with_shell(|s| {
+        s.modal_depth -= 1;
+        s.flush();
+    });
+    post(hwnd, WM_APP_REQUEST);
+    post(hwnd, WM_APP_JOB_DONE);
+    r
+}
+
+/// Carries out an effect outside the borrow of the shell (spec 05 §4.1). A menu choice
+/// can lead to another effect, which runs next.
 fn run_effect(hwnd: HWND, effect: Effect) {
-    match effect {
-        Effect::OpenDialog => open_dialog(hwnd),
+    let mut next = Some(effect);
+    while let Some(effect) = next.take() {
+        next = match effect {
+            Effect::OpenDialog => {
+                open_dialog(hwnd, false);
+                None
+            }
+            Effect::AddLayerDialog => {
+                open_dialog(hwnd, true);
+                None
+            }
+            Effect::SaveDialog(req) => {
+                save_dialog(hwnd, &req);
+                None
+            }
+            Effect::ConfirmClose(ids) => {
+                confirm_close_tabs(hwnd, ids);
+                None
+            }
+            Effect::Menu { entries, at } => {
+                let chosen = modal(hwnd, || menu::popup(hwnd, &entries, (at.x as i32, at.y as i32)));
+                chosen.and_then(|a| {
+                    with_shell(|s| {
+                        let e = s.app.run_action(a);
+                        s.flush();
+                        e
+                    })
+                    .flatten()
+                })
+            }
+            Effect::Paste { as_layer } => {
+                let data = clipboard::read(hwnd);
+                with_shell(|s| {
+                    match data {
+                        Ok(d) => s.app.paste(d, as_layer),
+                        Err(message) => s.app.show_toast(message, true),
+                    }
+                    s.flush();
+                });
+                None
+            }
+            Effect::About => {
+                modal(hwnd, || dialog::about(hwnd));
+                None
+            }
+        };
     }
 }
 
-fn open_dialog(hwnd: HWND) {
+/// The open dialog: new tabs, or with `as_layers` image layers of the active tab.
+fn open_dialog(hwnd: HWND, as_layers: bool) {
     let filter = with_shell(|s| {
-        s.modal_depth += 1;
         s.image_filter
             .get_or_insert_with(|| crate::wic::image_filter_pattern(&crate::win::wic::decoder_extensions()))
             .clone()
     });
     let Some(filter) = filter else { return };
-    let result = dialog::open_files(hwnd, &filter);
+    let result = modal(hwnd, || dialog::open_files(hwnd, &filter));
     with_shell(|s| {
-        s.modal_depth -= 1;
         match result {
             Ok(files) => {
+                let target = if as_layers { s.app.session.active } else { None };
                 for path in files {
-                    let cmd = Command::OpenImage {
-                        path: path.display().to_string(),
+                    let path = path.display().to_string();
+                    let cmd = match target {
+                        Some(doc) => Command::AddLayer {
+                            document_id: Some(doc),
+                            kind: NewLayerKind::Image,
+                            path: Some(path),
+                            name: None,
+                            index: None,
+                        },
+                        None => Command::OpenImage { path },
                     };
                     s.app.dispatch(Request::new(cmd, Origin::Ui));
                 }
@@ -790,9 +935,89 @@ fn open_dialog(hwnd: HWND) {
         }
         s.flush();
     });
-    // Whatever arrived while the dialog was open (spec 05 §4.1).
-    post(hwnd, WM_APP_REQUEST);
-    post(hwnd, WM_APP_JOB_DONE);
+}
+
+/// The save dialog, then `export` to the chosen file (spec 05 §7.6).
+fn save_dialog(hwnd: HWND, req: &SaveRequest) {
+    let result = modal(hwnd, || dialog::save_file(hwnd, req));
+    with_shell(|s| {
+        match result {
+            Ok(Some((path, format))) => s.app.export_to(req, path.display().to_string(), format),
+            Ok(None) => {}
+            Err(message) => s.app.show_toast(message, true),
+        }
+        s.flush();
+    });
+}
+
+/// Asks about each unsaved tab in turn: export (then close), discard, or stop (spec 05 §7.6).
+fn confirm_close_tabs(hwnd: HWND, ids: Vec<DocId>) {
+    for id in ids {
+        let Some(Some((title, dirty))) =
+            with_shell(|s| s.app.session.doc(id).map(|d| (d.title.clone(), d.dirty())))
+        else {
+            continue;
+        };
+        if !dirty {
+            with_shell(|s| {
+                s.app.close_tabs(vec![id]);
+                s.flush();
+            });
+            continue;
+        }
+        match modal(hwnd, || dialog::confirm_close(hwnd, &title)) {
+            dialog::CloseChoice::Export => {
+                let req = with_shell(|s| s.app.save_request(id, AfterExport::CloseTab)).flatten();
+                if let Some(req) = req {
+                    save_dialog(hwnd, &req);
+                }
+            }
+            dialog::CloseChoice::Discard => {
+                with_shell(|s| {
+                    s.app.discard_and_close(id);
+                    s.flush();
+                });
+            }
+            dialog::CloseChoice::Cancel => return,
+        }
+    }
+}
+
+/// `WM_CLOSE`: asks about unsaved tabs first (spec 05 §7.6), then destroys the window.
+fn close_window(hwnd: HWND) {
+    let plan = with_shell(|s| {
+        if !s.confirm_close || s.force_close {
+            QuitPlan::Close
+        } else {
+            s.app.commit_edit();
+            s.app.quit_plan()
+        }
+    })
+    .unwrap_or(QuitPlan::Close);
+    let destroy = match plan {
+        QuitPlan::Close => true,
+        QuitPlan::ConfirmMany(n) => modal(hwnd, || dialog::confirm_quit(hwnd, n)),
+        QuitPlan::ConfirmOne(id) => {
+            let title = with_shell(|s| s.app.session.doc(id).map(|d| d.title.clone()))
+                .flatten()
+                .unwrap_or_default();
+            match modal(hwnd, || dialog::confirm_close(hwnd, &title)) {
+                dialog::CloseChoice::Export => {
+                    // The window closes when this export succeeds (App::take_quit_request).
+                    if let Some(req) = with_shell(|s| s.app.save_request(id, AfterExport::Quit)).flatten() {
+                        save_dialog(hwnd, &req);
+                    }
+                    false
+                }
+                dialog::CloseChoice::Discard => true,
+                dialog::CloseChoice::Cancel => false,
+            }
+        }
+    };
+    if destroy {
+        // SAFETY: our own window; WM_DESTROY ends the message loop.
+        let _ = unsafe { DestroyWindow(hwnd) };
+    }
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -856,6 +1081,10 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             effect = button_down(hwnd, lparam, MouseButton::Left);
             true
         }
+        WM_LBUTTONDBLCLK => {
+            effect = double_click(hwnd, lparam);
+            true
+        }
         WM_MBUTTONDOWN => {
             effect = button_down(hwnd, lparam, MouseButton::Middle);
             true
@@ -892,6 +1121,14 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
                 mods: modifiers(),
             };
             effect = with_shell(|s| s.app.input(ev)).flatten();
+            true
+        }
+        WM_CHAR => {
+            with_shell(|s| s.char_input(wparam.0 as u16));
+            true
+        }
+        WM_CLOSE => {
+            close_window(hwnd);
             true
         }
         WM_KEYUP => {

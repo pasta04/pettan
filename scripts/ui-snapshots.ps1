@@ -1,7 +1,7 @@
 # UI snapshots (spec 07 §5, 08 §3.2). For each tests/snapshots/<name>.jsonl, runs
-#   pettan.exe --window-size=1400x900 --script=<name>.jsonl --ui-snapshot=dist/snapshots/<name>.png <images>
+#   pettan.exe --window-size=<size> --script=<name>.jsonl --ui-snapshot=dist/snapshots/<name>.png <images>
 # and fails when an exit code is not 0. The images are not compared: people look at the
-# uploaded PNGs. "${ASSETS}" in a script is replaced with the target/assets folder.
+# uploaded PNGs. The size is 1400x900 unless $sizes says otherwise. "${ASSETS}" in a script is replaced with the target/assets folder.
 # Usage: ./scripts/ui-snapshots.ps1   (after building pettan.exe and running make-assets.ps1)
 $ErrorActionPreference = "Stop"
 
@@ -17,6 +17,15 @@ $inputs = @{
     "open_one" = @("scan_3items.png")
     "open_two" = @("scan_3items.png")
     "zoom_400" = @("scan_text.png")
+    "adjusted"  = @("photo_24mp.jpg")
+    "binarized" = @("scan_text.png")
+    "layers"    = @("scan_3items.png")
+}
+
+# Window sizes other than 1400x900: the layer section is below the adjustments, so a taller
+# window shows it without scrolling.
+$sizes = @{
+    "layers" = "1400x1500"
 }
 
 if (-not (Test-Path $exe)) { throw "$exe がありません。先に cargo build --release -p pettan-app を実行してください" }
@@ -39,7 +48,8 @@ foreach ($file in Get-ChildItem -Path $scripts -Filter *.jsonl | Sort-Object Nam
     [System.IO.File]::WriteAllText($script, $text)
     Remove-Item $png, "$script.err", "$png.err" -ErrorAction SilentlyContinue
 
-    $argList = @("--window-size=1400x900", "`"--script=$script`"", "`"--ui-snapshot=$png`"") +
+    $size = if ($sizes.ContainsKey($name)) { $sizes[$name] } else { "1400x900" }
+    $argList = @("--window-size=$size", "`"--script=$script`"", "`"--ui-snapshot=$png`"") +
         ($images | ForEach-Object { "`"$_`"" })
     $p = Start-Process -FilePath $exe -ArgumentList $argList -PassThru
     $null = $p.Handle # keeps ExitCode readable after exit

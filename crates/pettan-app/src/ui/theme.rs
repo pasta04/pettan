@@ -61,3 +61,51 @@ pub const CHECKER_LIGHT: Color = Color::hex(0x444444);
 pub const NEAREST_ZOOM: f64 = 4.0;
 /// Pan per wheel notch with Shift / Alt (spec 05 §7.5).
 pub const WHEEL_PAN_STEP: f64 = 64.0;
+
+/// Widgets of the right panel (spec 05 §7.4).
+pub const BUTTON: Color = Color::hex(0x3a3a3a);
+pub const BUTTON_HOVER: Color = Color::hex(0x474747);
+pub const BUTTON_RADIUS: f64 = 3.0;
+pub const BUTTON_HEIGHT: f64 = 24.0;
+pub const BUTTON_GAP: f64 = 6.0;
+/// Space left and right of a button label.
+pub const BUTTON_TEXT_PADDING: f64 = 8.0;
+pub const FIELD: Color = Color::hex(0x232323);
+pub const FIELD_HEIGHT: f64 = 20.0;
+pub const FIELD_PADDING: f64 = 4.0;
+pub const SELECTION: Color = Color::hex(0x2f5f9e);
+pub const CHECK_SIZE: f64 = 14.0;
+pub const CHECK_BORDER: Color = Color::hex(0x6a6a6a);
+pub const SLIDER_LABEL_WIDTH: f64 = 96.0;
+pub const SLIDER_FIELD_WIDTH: f64 = 48.0;
+/// Between the bar and the numeric field.
+pub const SLIDER_GAP: f64 = 8.0;
+pub const SLIDER_BAR_HEIGHT: f64 = 3.0;
+pub const SLIDER_BAR: Color = Color::hex(0x4a4a4a);
+pub const SLIDER_KNOB: f64 = 12.0;
+pub const KNOB: Color = Color::hex(0xc8c8c8);
+pub const PANEL_PADDING: f64 = 10.0;
+pub const ROW_HEIGHT: f64 = 26.0;
+pub const LAYER_ROW_HEIGHT: f64 = 32.0;
+pub const SECTION_HEADER_HEIGHT: f64 = 30.0;
+/// A sub-heading of the adjustment section ("光", "レベル", …).
+pub const GROUP_HEIGHT: f64 = 22.0;
+/// Space after the last row of an open section.
+pub const SECTION_GAP: f64 = 8.0;
+pub const SCROLLBAR_WIDTH: f64 = 6.0;
+pub const SCROLLBAR: Color = Color::hex(0x555555);
+/// Panel scroll per wheel notch.
+pub const PANEL_WHEEL_STEP: f64 = 52.0;
+/// A press turns into a drag (tab or layer reordering) after moving this far.
+pub const DRAG_THRESHOLD: f64 = 4.0;
+/// Insertion marker while reordering.
+pub const DROP_MARKER: f64 = 2.0;
+
+/// Move tool (spec 05 §8.1).
+pub const HANDLE_SIZE: f64 = 8.0;
+/// Extra reach around a handle for hit-testing.
+pub const HANDLE_SLOP: f64 = 3.0;
+pub const OUTLINE: Color = Color::hex(0x4c9aff);
+pub const HANDLE_FILL: Color = Color::hex(0xffffff);
+/// Rotation snaps to this with Shift.
+pub const ROTATE_SNAP_DEG: f64 = 15.0;

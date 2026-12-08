@@ -11,13 +11,21 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
-/// Holds submitted jobs until the test runs them, like a worker that has not finished yet.
+/// Holds submitted jobs (and clipboard tasks) until the test runs them, like a worker that
+/// has not finished yet.
 #[derive(Clone, Default)]
-struct Queue(Rc<RefCell<Vec<JobTask>>>);
+struct Queue(
+    Rc<RefCell<Vec<JobTask>>>,
+    Rc<RefCell<Vec<crate::jobs::ImageTask>>>,
+);
 
 impl JobRunner for Queue {
     fn submit(&mut self, task: JobTask) {
         self.0.borrow_mut().push(task);
+    }
+
+    fn submit_image(&mut self, task: crate::jobs::ImageTask) {
+        self.1.borrow_mut().push(task);
     }
 }
 
@@ -468,6 +476,7 @@ fn wheel_zooms_around_the_cursor_and_drag_pans() {
     let c = h.app.view.views[&id].center;
     click(&mut h, Point::new(500.0, 500.0), MouseButton::Middle);
     h.app.input(Input::MouseMove {
+        mods: Modifiers::default(),
         pos: Point::new(540.0, 480.0),
     });
     let v = h.app.view.views[&id];
@@ -479,7 +488,10 @@ fn wheel_zooms_around_the_cursor_and_drag_pans() {
         button: MouseButton::Middle,
     });
     let end = Point::new(600.0, 600.0);
-    h.app.input(Input::MouseMove { pos: end });
+    h.app.input(Input::MouseMove {
+        pos: end,
+        mods: Modifiers::default(),
+    });
     assert_eq!(h.app.view.views[&id].center, v.center, "no drag after release");
 
     // The status bar shows the canvas pixel under the pointer.
@@ -503,7 +515,10 @@ fn tabs_switch_close_and_open() {
 
     // Hover, then a click on the first tab activates it.
     let p = ta.rect.center();
-    h.app.input(Input::MouseMove { pos: p });
+    h.app.input(Input::MouseMove {
+        pos: p,
+        mods: Modifiers::default(),
+    });
     assert_eq!(h.app.frame_model().hover, Some(TabHit::Tab(TabKey::Doc(a))));
     click(&mut h, p, MouseButton::Left);
     assert_eq!(h.app.session.active, Some(a));
@@ -538,12 +553,14 @@ fn unsaved_tab_is_not_closed_silently_and_loading_tab_cancels() {
     let (mut h, _renders) = windowed("input-close");
     h.open("d.png", 64, 64);
     h.send(json!({"type": "flip", "axis": "horizontal"}), Origin::Ui);
-    h.app.input(Input::KeyDown {
+    let id = h.app.session.active.unwrap();
+    // Unsaved: the window has to ask first (spec 05 §7.6).
+    let e = h.app.input(Input::KeyDown {
         key: Key::Char('W'),
         mods: ctrl(),
     });
+    assert_eq!(e, Some(Effect::ConfirmClose(vec![id])));
     assert_eq!(h.app.session.docs.len(), 1);
-    assert!(h.app.frame_model().toast.unwrap().error);
     assert!(h.app.tab_items()[0].dirty);
 
     // A loading tab is listed after the documents and its "×" cancels the open.
@@ -582,3 +599,6 @@ fn status_bar_angle_is_the_fine_angle() {
     h.send(json!({"type": "rotate", "angle": 1.5}), Origin::Ui);
     assert!((angle(&h) - 1.5).abs() < 1e-9, "{}", angle(&h));
 }
+
+#[path = "tests_edit.rs"]
+mod edit;

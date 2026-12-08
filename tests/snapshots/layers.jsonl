@@ -1,0 +1,7 @@
+{"type":"add_layer","kind":"image","path":"${ASSETS}/scan_text.png"}
+{"type":"update_layer","layer_id":2,"opacity":0.7,"blend":"multiply","transform":{"tx":120,"ty":80,"scale_x":0.5,"scale_y":0.5}}
+{"type":"add_layer","kind":"adjustment"}
+{"type":"set_adjustments","layer_id":3,"values":{"saturation":-60,"contrast":20}}
+{"type":"set_tool","tool":"move"}
+{"type":"select_layer","layer_id":2}
+{"type":"set_zoom","mode":"fit"}

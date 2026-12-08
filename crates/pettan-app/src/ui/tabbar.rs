@@ -148,6 +148,17 @@ impl TabStrip {
         })
     }
 
+    /// Where the dragged document tab goes while the pointer is at `x`: the number of the
+    /// other document tabs whose centre is left of `x` (spec 05 §7.2 reordering). Using
+    /// centres of the other tabs keeps tabs of different widths from swapping back and forth.
+    pub fn reorder_target(&self, dragged: TabKey, x: f64) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| matches!(t.key, TabKey::Doc(_)) && t.key != dragged)
+            .filter(|t| t.rect.x + t.rect.width / 2.0 < x)
+            .count()
+    }
+
     /// Whether the strip overflows and can be scrolled with the wheel.
     pub fn scrollable(&self) -> bool {
         self.content > self.strip.width
@@ -307,5 +318,28 @@ mod tests {
         // Tabs scrolled out of the strip are not hit.
         assert_eq!(s.hit(Point::new(10.0, 10.0)), Some(TabHit::Tab(TabKey::Doc(4))));
         assert_eq!(s.hit(Point::new(410.0, 10.0)), Some(TabHit::Plus));
+    }
+
+    #[test]
+    fn reorder_target_uses_the_other_tabs_centres() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 34.0);
+        let mut k = keys(3);
+        k.push(TabKey::Loading(9));
+        // Tabs 1 [0,100), 2 [100,300), 3 [300,400), loading [400,500).
+        let s = layout_tabs(
+            area,
+            &k,
+            &[100.0, 200.0, 100.0, 100.0],
+            Some(0),
+            0.0,
+            false,
+            Scale(1.0),
+        );
+        let d1 = TabKey::Doc(1);
+        assert_eq!(s.reorder_target(d1, 50.0), 0);
+        assert_eq!(s.reorder_target(d1, 199.0), 0);
+        assert_eq!(s.reorder_target(d1, 201.0), 1);
+        assert_eq!(s.reorder_target(d1, 900.0), 2, "loading tabs do not count");
+        assert_eq!(s.reorder_target(TabKey::Doc(3), 10.0), 0);
     }
 }

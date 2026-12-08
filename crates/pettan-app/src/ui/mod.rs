@@ -4,11 +4,19 @@
 //! Direct2D types. Drawing goes through [`Painter`], implemented for Direct2D in `win/`.
 //! All coordinates are physical pixels; DIPs are converted with [`Scale`].
 
+pub mod actions;
 pub mod canvas;
 pub mod input;
+pub mod menu;
+pub mod move_tool;
+pub mod panel;
+pub mod panel_adjust;
+pub mod panel_export;
+pub mod panel_layers;
 pub mod statusbar;
 pub mod tabbar;
 pub mod theme;
+pub mod widgets;
 
 use pettan_core::geom::{Point, Rect, Size};
 
@@ -187,6 +195,10 @@ pub struct FrameModel {
     /// Scroll the tab strip so the active tab is visible (it just changed).
     pub reveal_active_tab: bool,
     pub hover: Option<TabHit>,
+    /// The right panel (spec 05 §7.4).
+    pub panel: panel::PanelModel,
+    /// Handles of the selected image layer for the move tool, in window pixels (spec 05 §8.1).
+    pub move_handles: Option<[Point; 8]>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -208,6 +220,7 @@ pub struct ImageInfo {
 pub struct Painted {
     pub tabs: TabStrip,
     pub toast: Option<Rect>,
+    pub panel: panel::PanelGeom,
 }
 
 fn text_style(scale: Scale, size_dip: f64, align: TextAlign) -> TextStyle {
@@ -223,6 +236,13 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
     p.fill_rect(layout.client, BACKGROUND);
     if let Some(c) = &model.canvas {
         canvas::paint_canvas(p, c, scale);
+    }
+    if let Some(h) = &model.move_handles {
+        if !layout.canvas.is_empty() {
+            p.push_clip(layout.canvas);
+            move_tool::paint(p, h, scale);
+            p.pop_clip();
+        }
     }
     for r in [layout.tabbar, layout.toolbar, layout.panel, layout.statusbar] {
         p.fill_rect(r, PANEL);
@@ -264,6 +284,7 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
         (sb.height - bw).max(0.0),
     );
     statusbar::paint_status(p, inner, model, scale);
+    let panel = panel::paint_panel(p, layout.panel, &model.panel, scale);
 
     let mut toast_rect_out = None;
     if let Some(toast) = &model.toast {
@@ -287,6 +308,7 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
     Painted {
         tabs,
         toast: toast_rect_out,
+        panel,
     }
 }
 

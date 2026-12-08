@@ -179,13 +179,15 @@ impl App {
         let active = tabs.iter().find(|t| t.active).map(|t| t.key);
         FrameModel {
             image,
-            busy: !self.jobs.is_empty(),
+            busy: self.jobs_running() > 0,
             toast: self.toast.clone(),
             canvas,
             reveal_active_tab: active.is_some() && active != self.ui.revealed,
             tabs,
             tab_scroll: self.ui.tab_scroll,
             hover: self.ui.hover,
+            panel: self.panel_model(),
+            move_handles: self.move_handles(),
         }
     }
 }

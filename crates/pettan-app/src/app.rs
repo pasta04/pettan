@@ -5,6 +5,7 @@
 
 use crate::jobs::{JobDone, JobRunner, JobTask};
 use crate::renderer::{NoRenderer, RenderRunner};
+use crate::ui::input::AfterExport;
 use crate::ui::{Scale, Toast};
 use crate::view::{self, AppView, ViewState};
 use pettan_core::command::{Command, CommandOutput, ZoomMode};
@@ -19,10 +20,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+mod actions;
 mod input;
+mod move_tool;
+mod panel;
 mod render;
 
+pub use actions::{ClipboardData, QuitPlan};
 pub use input::UiState;
+pub use panel::PanelState;
 use render::RenderState;
 
 pub type Reply = Box<dyn FnOnce(Result<CommandOutput>) + Send>;
@@ -60,6 +66,8 @@ struct RunningJob {
     /// File name, for the "loading" tab of `open_image` (spec 05 §4.1, §7.2).
     opening: Option<String>,
     detect: bool,
+    /// What follows a successful `export` started from the GUI (spec 05 §7.6).
+    after: AfterExport,
 }
 
 /// A running `open_image`, shown as a temporary tab.
@@ -88,6 +96,14 @@ pub struct App {
     render: RenderState,
     /// Pointer, hover and drag state of the window (spec 05 §7).
     pub ui: UiState,
+    /// Right panel: open sections, scroll, text editing, export settings (spec 05 §7.4).
+    pub panel: PanelState,
+    /// Clipboard copies and pastes running on the workers (spec 05 §7.6).
+    image_tasks: BTreeMap<u64, actions::ImageTaskKind>,
+    /// A finished copy waiting for the window to put it on the clipboard.
+    clipboard_out: Option<(Arc<pettan_core::image::Image>, (f64, f64))>,
+    /// An export chosen with "書き出す" before quitting succeeded: close the window.
+    quit_requested: bool,
 }
 
 /// Errors from these entrances are shown on screen; MCP and control connections only get
@@ -114,6 +130,10 @@ impl App {
             renderer: Box::new(NoRenderer),
             render: RenderState::default(),
             ui: UiState::default(),
+            panel: PanelState::default(),
+            image_tasks: BTreeMap::new(),
+            clipboard_out: None,
+            quit_requested: false,
         }
     }
 
@@ -124,6 +144,11 @@ impl App {
 
     /// The single entrance (spec 05 §4).
     pub fn dispatch(&mut self, req: Request) {
+        self.dispatch_then(req, AfterExport::Nothing);
+    }
+
+    /// [`App::dispatch`], remembering what to do once a job of the request succeeds.
+    pub(crate) fn dispatch_then(&mut self, req: Request, after: AfterExport) {
         let Request {
             command,
             origin,
@@ -153,6 +178,7 @@ impl App {
                             cancel: Arc::clone(&cancel),
                             opening,
                             detect,
+                            after,
                         },
                     );
                     self.runner.submit(JobTask { id, job, cancel });
@@ -190,7 +216,11 @@ impl App {
         if job.detect && r.is_ok() {
             self.view.show_regions = true;
         }
+        let ok = r.is_ok();
         self.respond(job.origin, job.reply, r);
+        if ok {
+            self.after_export(job.after, job.doc);
+        }
         self.after_change();
     }
 
@@ -355,8 +385,9 @@ impl App {
         Ok((id, doc.state.frame.size))
     }
 
+    /// Session jobs and clipboard tasks on the workers.
     pub fn jobs_running(&self) -> usize {
-        self.jobs.len()
+        self.jobs.len() + self.image_tasks.len()
     }
 
     /// `open_image` jobs still decoding, oldest first. Cancelled ones are left out: their
