@@ -155,12 +155,10 @@ fn scan_flow_over_stdio() {
     assert_eq!(opened["document"]["width"], asset["width"]);
     assert_eq!(opened["document"]["height"], asset["height"]);
 
-    // Detection is task T3-2. Until it lands the server answers `unsupported`, and the flow
-    // continues with the true rectangles, as a model would after reading the grid preview.
     let detect = srv.tool("detect_regions", json!({}));
-    let detected = detect["isError"] == false;
+    assert_eq!(detect["isError"], false, "{detect}");
     let mut order: Vec<usize> = (0..truth.len()).collect();
-    if detected {
+    {
         let regions = detect["structuredContent"]["regions"].as_array().unwrap().clone();
         assert_eq!(regions.len(), 3, "{detect}");
         for (k, r) in regions.iter().enumerate() {
@@ -180,15 +178,9 @@ fn scan_flow_over_stdio() {
             assert!((t.rect.width - got.width).abs() <= 4.0, "{r}");
             assert!((t.rect.height - got.height).abs() <= 4.0, "{r}");
         }
-    } else {
-        assert_eq!(
-            detect["structuredContent"]["error"]["code"], "unsupported",
-            "{detect}"
-        );
     }
 
-    let overlay = if detected { "regions" } else { "grid" };
-    let preview = srv.tool("get_preview", json!({"overlay": overlay}));
+    let preview = srv.tool("get_preview", json!({"overlay": "regions"}));
     assert_eq!(preview["isError"], false, "{preview}");
     let image = &preview["content"][0];
     assert_eq!(image["type"], "image");
@@ -205,18 +197,7 @@ fn scan_flow_over_stdio() {
     assert_eq!(decoded.width.max(decoded.height), 1568);
     assert!(meta.get("image").is_none());
 
-    let extracted = if detected {
-        srv.ok("extract_regions", json!({}))
-    } else {
-        let regions: Vec<Value> = truth
-            .iter()
-            .map(|(t, _)| {
-                json!({"cx": t.rect.cx, "cy": t.rect.cy, "width": t.rect.width,
-                       "height": t.rect.height, "angle": t.rect.angle})
-            })
-            .collect();
-        srv.ok("extract_regions", json!({"regions": regions}))
-    };
+    let extracted = srv.ok("extract_regions", json!({}));
     let docs = extracted["documents"].as_array().unwrap().clone();
     assert_eq!(docs.len(), 3);
 
