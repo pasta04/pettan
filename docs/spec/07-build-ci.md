@@ -61,6 +61,8 @@ opt-level = 2
 - `pettan-core` は `#![forbid(unsafe_code)]`。
 - `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
   (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
+  ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
+  `#[cfg(windows)]` の外に置き、Linux でもテストする。
 - `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
   `CARGO_CFG_WINDOWS` が設定されているときだけマニフェストを埋め込む。
 - MSVC の CRT を静的リンクする: `.cargo/config.toml` に
