@@ -71,9 +71,12 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
   - 状況: パイプサーバー(`pettan-app` の `ipc/` と `win/pipe.rs`)、3 つの役割、二次インスタンスの転送、状態通知、
     `tests/e2e` の 7 本と CI のステップを実装済み。役割の処理と状態通知は Linux の単体テストで確認済み。
     Windows での実行(e2e)と、Claude Code / Claude Desktop からの接続(§4)は未確認。
-- [ ] **T4-5 RAW / HEIC の確認**(DESIGN §4.6)
+- [x] **T4-5 RAW / HEIC の確認**(DESIGN §4.6)
   - 利用者に α7 III の ARW、iPhone の ProRAW と HEIC のサンプルを提供してもらい、実機で開けるか・ビット深度・色を確認する。
   - **これは利用者の Windows 機での作業が必要**。結果を DESIGN §4.6 に追記し、未決事項を更新する。
+  - 状況: 利用者の Windows 11 機で、α7 III の ARW(圧縮)、iPhone 16 Pro の ProRAW(DNG 1.6)と HEIC を確認した。
+    3 形式とも開けるが、WIC はどれも 8 bit で返し、ProRAW は埋め込みの JPEG と同じ画像になる。結果は DESIGN §4.6、§13 に書いた。
+    非圧縮の ARW、48MP(JPEG XL)の ProRAW、拡張機能が無いときの案内、「フォト」との見た目の比較は未確認。
 
 ### M5: アプリ(編集)
 
