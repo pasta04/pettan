@@ -151,10 +151,7 @@ fn wheel_double_click_checks_and_choices() {
         mods: mods(),
     });
     assert!((adjust(&h).exposure - 0.1).abs() < 1e-6);
-    h.app.input(Input::DoubleClick {
-        pos: track.center(),
-        mods: mods(),
-    });
+    h.app.input(Input::DoubleClick { pos: track.center() });
     assert_eq!(adjust(&h).exposure, 0.0);
 
     // The wheel elsewhere scrolls the panel.
@@ -391,7 +388,6 @@ fn layer_panel_add_select_hide_rename_reorder_delete() {
     let rows = h.app.panel.geom.layer_rows();
     h.app.input(Input::DoubleClick {
         pos: rows[1].1.center(),
-        mods: mods(),
     });
     assert!(h.app.editing_text());
     typed(&mut h, "紙");
@@ -498,7 +494,7 @@ fn move_tool_drags_scales_and_nudges_the_selected_image_layer() {
     h.send(json!({"type": "add_layer", "kind": "adjustment"}), Origin::Ui);
     assert!(h.app.move_handles().is_none());
     h.send(json!({"type": "set_tool", "tool": "crop"}), Origin::Ui);
-    assert!(h.app.frame_model().move_handles.is_none());
+    assert!(h.app.frame_model().tools.move_handles.is_none());
 }
 
 #[test]
@@ -573,4 +569,56 @@ fn editing_snapshot_scripts_succeed() {
             }
         }
     }
+}
+
+/// Windows sends down, up, then the double click as a down followed by `DoubleClick`.
+#[test]
+fn a_real_double_click_on_a_slider_resets_it_in_one_step() {
+    let (mut h, _r, id) = editor("edit-dblclick");
+    let track = h
+        .app
+        .panel
+        .geom
+        .slider_track(SliderId::Param("contrast"), Scale(1.0))
+        .unwrap();
+    let at = Point::new(track.x + track.width * 0.75, track.center().y);
+    press(&mut h, at);
+    release(&mut h, at);
+    assert_eq!(adjust(&h).contrast, 50.0);
+    press(&mut h, at);
+    h.app.input(Input::DoubleClick { pos: at });
+    // No drag goes on after the reset.
+    move_to(&mut h, Point::new(track.right(), at.y), mods());
+    release(&mut h, at);
+    assert_eq!(adjust(&h).contrast, 0.0);
+    key_down(&mut h, Key::Char('Z'), ctrl());
+    assert_eq!(adjust(&h).contrast, 50.0, "the double click was one step");
+    assert!(h.app.session.doc(id).unwrap().history.can_undo());
+}
+
+/// While a loading preview is shown, `session.active` is still the previous tab: the panel
+/// and the move tool must not offer to edit it (spec 05 §9.4).
+#[test]
+fn the_panel_and_the_move_tool_wait_for_a_loading_preview() {
+    let (mut h, _r, _) = editor("edit-preview");
+    assert!(h.app.panel_model().has_doc && h.app.move_handles().is_some());
+    let path = h.png("big.png", 400, 200);
+    h.send(json!({"type": "open_image", "path": path}), Origin::Ui);
+    let job = h.queue.0.borrow()[0].id;
+    h.app.job_event(crate::jobs::JobEvent::Preview {
+        id: job,
+        image: crate::jobs::PreviewImage {
+            width: 100,
+            height: 50,
+            pixels: vec![255; 100 * 50 * 4],
+            full_width: 400,
+            full_height: 200,
+        },
+    });
+    assert!(h.app.preview_shown());
+    assert!(!h.app.panel_model().has_doc);
+    assert!(h.app.panel_model().layers.is_empty());
+    assert!(h.app.move_handles().is_none());
+    h.run_jobs();
+    assert!(h.app.panel_model().has_doc && h.app.move_handles().is_some());
 }

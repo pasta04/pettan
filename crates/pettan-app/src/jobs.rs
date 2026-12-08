@@ -1,11 +1,13 @@
 //! Worker pool for jobs and their completion queue (spec 05 §3, §4). OS-independent: the
-//! COM initialisation of each worker and the wake-up of the UI thread are injected.
+//! COM initialisation of each worker, the reduced decode of previews and the wake-up of the
+//! UI thread are injected.
 
 use pettan_core::codec::Codec;
 use pettan_core::image::Image;
 use pettan_core::session::{Job, JobOutput};
 use pettan_core::Result;
-use std::sync::atomic::AtomicBool;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 
@@ -36,9 +38,78 @@ pub struct ImageDone {
     pub result: Result<Arc<Image>>,
 }
 
+/// A reduced decode of the file an `open_image` job is reading, shown until the full decode
+/// ends (spec 05 §9.4). Already oriented like the full image will be.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreviewImage {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied BGRA rows of `width * 4` bytes, ready for the display.
+    pub pixels: Vec<u8>,
+    /// Size of the full image (after orientation): the canvas the preview stands in for.
+    pub full_width: u32,
+    pub full_height: u32,
+}
+
+impl PreviewImage {
+    /// Consistent sizes, and smaller than the full image (otherwise it is no preview).
+    pub fn is_valid(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width <= self.full_width
+            && self.height <= self.full_height
+            && (self.width < self.full_width || self.height < self.full_height)
+            && self.pixels.len() == self.width as usize * self.height as usize * 4
+    }
+}
+
+/// Makes previews (WIC's scaled decode on Windows, spec 05 §9.4).
+pub trait PreviewDecoder: Send + Sync {
+    /// A preview of `path` for a tab whose canvas viewport is `fit` (physical pixels), or
+    /// `None` when the file has no fast reduced decode or the full decode would be about as
+    /// fast. Never an error: the full decode reports problems with the file.
+    fn decode_preview(&self, path: &Path, fit: (u32, u32)) -> Option<PreviewImage>;
+}
+
+/// Never makes a preview (platforms without a reduced decode).
+pub struct NoPreview;
+
+impl PreviewDecoder for NoPreview {
+    fn decode_preview(&self, _: &Path, _: (u32, u32)) -> Option<PreviewImage> {
+        None
+    }
+}
+
+/// A preview request for the running `open_image` job `id`.
+pub struct PreviewTask {
+    pub id: u64,
+    pub path: PathBuf,
+    pub fit: (u32, u32),
+    /// The job's cancel flag: a cancelled open needs no preview.
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// What a worker reports to the UI thread.
+pub enum JobEvent {
+    /// A preview for the job `id`. It may arrive after the job has finished; the UI then
+    /// drops it.
+    Preview {
+        id: u64,
+        image: PreviewImage,
+    },
+    Done(JobDone),
+    /// An [`ImageTask`] finished.
+    Image(ImageDone),
+}
+
 /// Where `App::dispatch` sends jobs. The real one is [`WorkerPool`]; tests run jobs inline.
 pub trait JobRunner {
     fn submit(&mut self, task: JobTask);
+    /// Asks for a preview of a running `open_image` (spec 05 §9.4). Runners that cannot
+    /// make one drop the request.
+    fn submit_preview(&mut self, task: PreviewTask) {
+        let _ = task;
+    }
     /// Clipboard work. Runners in tests that never copy or paste may leave it out: the task
     /// is then dropped and never answered.
     fn submit_image(&mut self, task: ImageTask) {
@@ -46,26 +117,49 @@ pub trait JobRunner {
     }
 }
 
-enum Task {
+pub type Hook = Arc<dyn Fn() + Send + Sync>;
+
+enum Work {
     Job(JobTask),
+    Preview(PreviewTask),
     Image(ImageTask),
 }
-
-pub type Hook = Arc<dyn Fn() + Send + Sync>;
 
 /// A fixed number of dedicated threads (2 in the app, spec 05 §3), started on the first job
 /// so that nothing is spawned before the first frame (spec 05 §2).
 pub struct WorkerPool {
     threads: usize,
     codec: Arc<dyn Codec>,
+    previews: Arc<dyn PreviewDecoder>,
     /// Runs once at the start of each worker (`CoInitializeEx(MULTITHREADED)` on Windows).
     thread_init: Hook,
     /// Runs after each result is queued (`PostMessageW(WM_APP_JOB_DONE)` on Windows).
     notify: Hook,
-    done: Sender<JobDone>,
-    images_done: Sender<ImageDone>,
-    images_rx: Option<Receiver<ImageDone>>,
-    queue: Option<Sender<Task>>,
+    done: Sender<JobEvent>,
+    queue: Option<Sender<Work>>,
+}
+
+/// Runs one piece of work. `None`: nothing to report (no preview, or the open was cancelled).
+fn run_work(work: Work, codec: &dyn Codec, previews: &dyn PreviewDecoder) -> Option<JobEvent> {
+    match work {
+        Work::Job(task) => {
+            let result = task.job.run(codec, &task.cancel);
+            Some(JobEvent::Done(JobDone { id: task.id, result }))
+        }
+        Work::Preview(task) => {
+            if task.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            previews
+                .decode_preview(&task.path, task.fit)
+                .filter(PreviewImage::is_valid)
+                .map(|image| JobEvent::Preview { id: task.id, image })
+        }
+        Work::Image(task) => {
+            let result = (task.work)(&task.cancel);
+            Some(JobEvent::Image(ImageDone { id: task.id, result }))
+        }
+    }
 }
 
 impl WorkerPool {
@@ -73,63 +167,49 @@ impl WorkerPool {
     pub fn new(
         threads: usize,
         codec: Arc<dyn Codec>,
+        previews: Arc<dyn PreviewDecoder>,
         thread_init: Hook,
         notify: Hook,
-    ) -> (WorkerPool, Receiver<JobDone>) {
+    ) -> (WorkerPool, Receiver<JobEvent>) {
         let (done, done_rx) = mpsc::channel();
-        let (images_done, images_rx) = mpsc::channel();
         let pool = WorkerPool {
             threads: threads.max(1),
             codec,
+            previews,
             thread_init,
             notify,
             done,
-            images_done,
-            images_rx: Some(images_rx),
             queue: None,
         };
         (pool, done_rx)
     }
 
-    /// The completion queue of [`ImageTask`]s (taken once). Results are announced with the
-    /// same `notify` hook as jobs.
-    pub fn take_image_results(&mut self) -> Option<Receiver<ImageDone>> {
-        self.images_rx.take()
-    }
-
-    fn start(&mut self) -> &Sender<Task> {
+    fn start(&mut self) -> &Sender<Work> {
         if self.queue.is_none() {
-            let (tx, rx) = mpsc::channel::<Task>();
+            let (tx, rx) = mpsc::channel::<Work>();
             let rx = Arc::new(Mutex::new(rx));
             for i in 0..self.threads {
                 let rx = Arc::clone(&rx);
                 let codec = Arc::clone(&self.codec);
+                let previews = Arc::clone(&self.previews);
                 let init = Arc::clone(&self.thread_init);
                 let notify = Arc::clone(&self.notify);
                 let done = self.done.clone();
-                let images_done = self.images_done.clone();
                 std::thread::Builder::new()
                     .name(format!("pettan-worker-{i}"))
                     .spawn(move || {
                         init();
                         loop {
                             // The lock is held only while waiting for the next task.
-                            let task = match rx.lock() {
+                            let work = match rx.lock() {
                                 Ok(rx) => rx.recv(),
                                 Err(_) => return,
                             };
-                            let Ok(task) = task else { return };
-                            let sent = match task {
-                                Task::Job(task) => {
-                                    let result = task.job.run(codec.as_ref(), &task.cancel);
-                                    done.send(JobDone { id: task.id, result }).is_ok()
-                                }
-                                Task::Image(task) => {
-                                    let result = (task.work)(&task.cancel);
-                                    images_done.send(ImageDone { id: task.id, result }).is_ok()
-                                }
+                            let Ok(work) = work else { return };
+                            let Some(event) = run_work(work, codec.as_ref(), previews.as_ref()) else {
+                                continue;
                             };
-                            if !sent {
+                            if done.send(event).is_err() {
                                 return;
                             }
                             notify();
@@ -151,11 +231,15 @@ impl JobRunner for WorkerPool {
     fn submit(&mut self, task: JobTask) {
         // Sending fails only when every worker has exited, which happens only if the
         // completion receiver was dropped, i.e. the app is shutting down.
-        let _ = self.start().send(Task::Job(task));
+        let _ = self.start().send(Work::Job(task));
+    }
+
+    fn submit_preview(&mut self, task: PreviewTask) {
+        let _ = self.start().send(Work::Preview(task));
     }
 
     fn submit_image(&mut self, task: ImageTask) {
-        let _ = self.start().send(Task::Image(task));
+        let _ = self.start().send(Work::Image(task));
     }
 }
 
@@ -166,17 +250,26 @@ mod tests {
     use pettan_core::command::Command;
     use pettan_core::history::Origin;
     use pettan_core::session::Session;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
+
+    fn done(e: JobEvent) -> JobDone {
+        match e {
+            JobEvent::Done(d) => d,
+            JobEvent::Preview { id, .. } => panic!("unexpected preview for job {id}"),
+            JobEvent::Image(d) => panic!("unexpected image task {}", d.id),
+        }
+    }
 
     #[test]
     fn starts_lazily_and_reports_results() {
         let inits = Arc::new(AtomicUsize::new(0));
         let notes = Arc::new(AtomicUsize::new(0));
         let (i2, n2) = (Arc::clone(&inits), Arc::clone(&notes));
-        let (mut pool, done) = WorkerPool::new(
+        let (mut pool, events) = WorkerPool::new(
             2,
             Arc::new(ImageCrateCodec),
+            Arc::new(NoPreview),
             Arc::new(move || {
                 i2.fetch_add(1, Ordering::SeqCst);
             }),
@@ -205,7 +298,7 @@ mod tests {
         assert!(pool.started());
         let mut ids: Vec<u64> = (0..3)
             .map(|_| {
-                let d = done.recv_timeout(Duration::from_secs(10)).unwrap();
+                let d = done(events.recv_timeout(Duration::from_secs(10)).unwrap());
                 assert_eq!(d.result.unwrap_err().code, pettan_core::ErrorCode::NotFound);
                 d.id
             })
@@ -219,5 +312,103 @@ mod tests {
         while inits.load(Ordering::SeqCst) < 2 {
             std::thread::yield_now();
         }
+    }
+
+    /// Answers every request with a 2×1 preview of a 4×2 image, and counts the calls.
+    struct FakePreview(AtomicUsize);
+
+    impl PreviewDecoder for FakePreview {
+        fn decode_preview(&self, path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(fit, (640, 480));
+            (path.extension()? == "jpg").then(|| PreviewImage {
+                width: 2,
+                height: 1,
+                pixels: vec![255; 8],
+                full_width: 4,
+                full_height: 2,
+            })
+        }
+    }
+
+    #[test]
+    fn previews_are_reported_unless_cancelled_or_unavailable() {
+        let fake = Arc::new(FakePreview(AtomicUsize::new(0)));
+        let (mut pool, events) = WorkerPool::new(
+            1,
+            Arc::new(ImageCrateCodec),
+            Arc::clone(&fake) as Arc<dyn PreviewDecoder>,
+            Arc::new(|| {}),
+            Arc::new(|| {}),
+        );
+        let task = |id: u64, name: &str, cancelled: bool| PreviewTask {
+            id,
+            path: PathBuf::from(name),
+            fit: (640, 480),
+            cancel: Arc::new(AtomicBool::new(cancelled)),
+        };
+        pool.submit_preview(task(1, "a.jpg", true));
+        pool.submit_preview(task(2, "b.png", false));
+        pool.submit_preview(task(3, "c.jpg", false));
+        // One worker works in order: only job 3 gets a preview, and the cancelled request
+        // never reached the decoder.
+        match events.recv_timeout(Duration::from_secs(10)).unwrap() {
+            JobEvent::Preview { id, image } => {
+                assert_eq!(id, 3);
+                assert_eq!((image.width, image.full_width), (2, 4));
+            }
+            JobEvent::Done(d) => panic!("unexpected result of job {}", d.id),
+            JobEvent::Image(d) => panic!("unexpected image task {}", d.id),
+        }
+        assert_eq!(fake.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn preview_validity() {
+        let p = PreviewImage {
+            width: 2,
+            height: 1,
+            pixels: vec![0; 8],
+            full_width: 4,
+            full_height: 2,
+        };
+        assert!(p.is_valid());
+        assert!(!PreviewImage {
+            pixels: vec![0; 7],
+            ..p.clone()
+        }
+        .is_valid());
+        assert!(!PreviewImage {
+            full_width: 2,
+            full_height: 1,
+            ..p.clone()
+        }
+        .is_valid());
+        assert!(!PreviewImage {
+            full_width: 1,
+            ..p.clone()
+        }
+        .is_valid());
+        assert!(!PreviewImage {
+            width: 0,
+            pixels: vec![],
+            ..p
+        }
+        .is_valid());
+    }
+
+    #[test]
+    fn open_jobs_name_their_file() {
+        let mut s = Session::new();
+        let path = std::env::temp_dir().join("pettan-preview-path.jpg");
+        let job = s
+            .start_job(
+                Command::OpenImage {
+                    path: path.display().to_string(),
+                },
+                Origin::Ui,
+            )
+            .unwrap();
+        assert_eq!(job.open_path(), Some(path.as_path()));
     }
 }

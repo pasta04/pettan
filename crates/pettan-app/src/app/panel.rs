@@ -96,8 +96,14 @@ pub fn reorder_index(n: usize, from: usize, drop: usize) -> Option<i64> {
 
 impl App {
     /// What the panel shows (spec 05 §7.4).
+    /// The document the panel and the move tool edit: none while a loading preview stands
+    /// in for the canvas, because `session.active` is still the previous tab then (spec 05 §9.4).
+    pub(super) fn edited_doc(&self) -> Option<DocId> {
+        self.session.active.filter(|_| !self.preview_shown())
+    }
+
     pub fn panel_model(&self) -> PanelModel {
-        let doc = self.session.active.and_then(|id| self.session.doc(id));
+        let doc = self.edited_doc().and_then(|id| self.session.doc(id));
         let mut m = PanelModel {
             open: self.panel.open,
             has_doc: doc.is_some(),
@@ -146,7 +152,7 @@ impl App {
     }
 
     fn selected_layer(&self) -> Option<LayerId> {
-        let d = self.session.doc(self.session.active?)?;
+        let d = self.session.doc(self.edited_doc()?)?;
         Some(d.state.selected_layer)
     }
 
@@ -392,10 +398,14 @@ impl App {
 
     /// The second press of a double click: sliders go back to their default, layer names
     /// are renamed (spec 05 §7.4); anything else is a plain press.
-    pub(super) fn panel_double_click(&mut self, pos: Point, mods: Modifiers) -> Option<Effect> {
+    /// The second press of a double click; its `MouseDown` has already been handled, so a
+    /// slider press has started a drag (spec 05 §7.4).
+    pub(super) fn panel_double_click(&mut self, pos: Point) -> Option<Effect> {
         match self.panel.geom.hit(pos) {
             Some(PanelHit::SliderTrack(id)) => {
                 self.slider_value(id)?;
+                // Reset inside the press's gesture, then end it: one undo step for the whole
+                // double click, and no drag continues after it.
                 match id {
                     SliderId::Param(name) => self.panel_command(Command::ResetAdjustments {
                         document_id: None,
@@ -404,13 +414,15 @@ impl App {
                     }),
                     other => self.set_slider(other, slider_scale(other).default),
                 }
+                self.panel_drag_end();
                 None
             }
             Some(PanelHit::LayerName(id)) => {
                 self.start_rename(id);
                 None
             }
-            _ => self.panel_mouse_down(pos, MouseButton::Left, mods),
+            // Buttons, checks and choices: the second press counts as another press.
+            _ => self.panel_mouse_down(pos, MouseButton::Left, Modifiers::default()),
         }
     }
 

@@ -13,13 +13,15 @@ $out = Join-Path $root "dist/snapshots"
 
 # Input images of each script (files in target/assets), opened from the command line.
 $inputs = @{
-    "empty"    = @()
-    "open_one" = @("scan_3items.png")
-    "open_two" = @("scan_3items.png")
-    "zoom_400" = @("scan_text.png")
-    "adjusted"  = @("photo_24mp.jpg")
-    "binarized" = @("scan_text.png")
-    "layers"    = @("scan_3items.png")
+    "empty"      = @()
+    "open_one"   = @("scan_3items.png")
+    "open_two"   = @("scan_3items.png")
+    "zoom_400"   = @("scan_text.png")
+    "crop_frame" = @("scan_3items.png")
+    "regions"    = @("scan_3items.png")
+    "adjusted"   = @("photo_24mp.jpg")
+    "binarized"  = @("scan_text.png")
+    "layers"     = @("scan_3items.png")
 }
 
 # Window sizes other than 1400x900: the layer section is below the adjustments, so a taller

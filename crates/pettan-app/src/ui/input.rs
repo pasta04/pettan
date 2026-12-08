@@ -59,6 +59,10 @@ pub enum Input {
         pos: Point,
         button: MouseButton,
     },
+    /// The second press of a left double click, after its `MouseDown`.
+    DoubleClick {
+        pos: Point,
+    },
     /// The pointer left the window.
     MouseLeave,
     /// The window lost the mouse capture: any drag ends.
@@ -79,11 +83,6 @@ pub enum Input {
     },
     /// A typed character (`WM_CHAR`), for text fields. Control characters are not sent.
     Char(char),
-    /// The second press of a double click (`WM_LBUTTONDBLCLK`), sent instead of `MouseDown`.
-    DoubleClick {
-        pos: Point,
-        mods: Modifiers,
-    },
 }
 
 /// What the window has to do after an input, outside the borrow of `App` (spec 05 §4.1).

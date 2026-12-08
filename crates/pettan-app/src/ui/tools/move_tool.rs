@@ -2,7 +2,7 @@
 //! layer, what a press hits, and the layer transform a drag produces. Pure: the drag math
 //! works in base space (spec 01 §2.2), where layer transforms are defined.
 
-use super::{theme, Painter, Scale};
+use crate::ui::{theme, Painter, Scale};
 use pettan_core::geom::{normalize_angle, Affine, Point, Rect};
 use pettan_core::model::{Frame, LayerTransform};
 

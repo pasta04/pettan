@@ -6,7 +6,7 @@ use crate::app::{App, QuitPlan, Request};
 use crate::args::Args;
 use crate::bench::StartupTimes;
 use crate::ipc::{self, control::StateHub, UiMessage, UiPort};
-use crate::jobs::{ImageDone, JobDone, WorkerPool};
+use crate::jobs::{JobEvent, WorkerPool};
 use crate::renderer::{RenderResult, RenderThread};
 use crate::script::{Script, ScriptStatus};
 use crate::ui::input::{AfterExport, Effect, Input, Key, Modifiers, MouseButton, SaveRequest};
@@ -57,9 +57,9 @@ const WHEEL_DELTA_F: f64 = 120.0;
 struct Bench {
     path: PathBuf,
     times: StartupTimes,
-    /// Files were given: wait for them before recording `first_image_ms`.
+    /// Files were given: wait for them before recording `first_image_ms` / `full_image_ms`.
     wait_images: bool,
-    /// The opens finished; the next frame that shows the render result is `t3`.
+    /// The opens finished; the next frame that shows the final render result is `t4`.
     images_done: bool,
     written: bool,
 }
@@ -75,9 +75,7 @@ struct TestRun {
 struct Shell {
     hwnd: HWND,
     app: App,
-    jobs: Receiver<JobDone>,
-    /// Copy and paste work of the workers (spec 05 §7.6).
-    images: Receiver<ImageDone>,
+    jobs: Receiver<JobEvent>,
     renders: Receiver<RenderResult>,
     requests: Receiver<UiMessage>,
     /// The first pipe instance until the server starts after the first frame (spec 05 §2).
@@ -212,7 +210,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         let class = HSTRING::from(CLASS_NAME);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            // Double clicks reset sliders and rename layers (spec 05 §7.4).
+            // Double clicks reset sliders, rename layers, crop and extract regions
+            // (spec 05 §7.4, §7.9, §8.2).
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
@@ -267,13 +266,13 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
 
     // The pool and the render thread spawn their threads on first use (step 4), not here.
     let notify_hwnd = hwnd.0 as usize;
-    let (mut pool, jobs) = WorkerPool::new(
+    let (pool, jobs) = WorkerPool::new(
         WORKER_THREADS,
+        Arc::new(WicCodec),
         Arc::new(WicCodec),
         Arc::new(sys::com_init_mta),
         Arc::new(move || post(HWND(notify_hwnd as *mut _), WM_APP_JOB_DONE)),
     );
-    let images = pool.take_image_results().expect("taken once");
     let (renderer, renders) = RenderThread::new(Arc::new(move || {
         post(HWND(notify_hwnd as *mut _), WM_APP_RENDER_DONE)
     }));
@@ -302,7 +301,6 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         hwnd,
         app,
         jobs,
-        images,
         renders,
         requests,
         listener,
@@ -336,6 +334,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
     }
     with_shell(|s| {
         if let Some(b) = &mut s.bench {
+            b.times.main_ms = crate::bench::MAIN_MS.get().copied();
+            b.times.instance_ms = crate::bench::INSTANCE_MS.get().copied();
             b.times.window_shown_ms = Some(sys::ms_since_process_start());
         }
         // Step 4: decode the files from the command line on the workers.
@@ -452,7 +452,9 @@ impl Shell {
         self.app.take_redraw();
         let layout = self.app.layout();
         let model = self.app.frame_model();
-        let image_shown = self.app.canvas_shown();
+        let has_image = self.app.canvas_has_image();
+        let image_final = self.app.canvas_final();
+        let no_document = self.app.session.active.is_none();
         let scale = self.scale;
         if self.graphics.is_none() {
             let g =
@@ -491,9 +493,17 @@ impl Shell {
             post(self.hwnd, WM_APP_AFTER_FIRST_FRAME);
         }
         if let Some(b) = &mut self.bench {
-            // Step 8: the first frame that shows the render result of the opened image.
-            if b.images_done && image_shown && b.times.first_image_ms.is_none() {
-                b.times.first_image_ms = Some(sys::ms_since_process_start());
+            if b.wait_images {
+                let now = sys::ms_since_process_start();
+                // Step 8: the first frame with image content (the preview, spec 05 §9.4), or,
+                // when every open failed, the first frame after they ended.
+                if b.times.first_image_ms.is_none() && (has_image || (b.images_done && no_document)) {
+                    b.times.first_image_ms = Some(now);
+                }
+                // Step 9: the first frame with the final render of the full image.
+                if b.times.full_image_ms.is_none() && b.images_done && image_final {
+                    b.times.full_image_ms = Some(now);
+                }
             }
         }
         self.finish_bench_if_done();
@@ -512,7 +522,8 @@ impl Shell {
 
     fn finish_bench_if_done(&mut self) {
         let Some(b) = &mut self.bench else { return };
-        let done = b.times.first_frame_ms.is_some() && (!b.wait_images || b.times.first_image_ms.is_some());
+        let done = b.times.first_frame_ms.is_some()
+            && (!b.wait_images || (b.times.first_image_ms.is_some() && b.times.full_image_ms.is_some()));
         if !done || b.written {
             return;
         }
@@ -596,11 +607,8 @@ impl Shell {
         if self.modal_depth > 0 {
             return;
         }
-        while let Ok(done) = self.jobs.try_recv() {
-            self.app.finish(done);
-        }
-        while let Ok(done) = self.images.try_recv() {
-            self.app.finish_image(done);
+        while let Ok(ev) = self.jobs.try_recv() {
+            self.app.job_event(ev);
         }
         self.check_images_done();
     }
@@ -812,16 +820,13 @@ fn button_down(hwnd: HWND, lparam: LPARAM, button: MouseButton) -> Option<Effect
     .flatten()
 }
 
+/// With CS_DBLCLKS, WM_LBUTTONDBLCLK replaces the second WM_LBUTTONDOWN: a press, then the
+/// double click. An effect of the double click (a panel button pressed again) wins.
 fn double_click(hwnd: HWND, lparam: LPARAM) -> Option<Effect> {
-    // SAFETY: valid window; as for the first press.
-    unsafe { SetCapture(hwnd) };
-    with_shell(|s| {
-        s.app.input(Input::DoubleClick {
-            pos: lparam_point(lparam),
-            mods: modifiers(),
-        })
-    })
-    .flatten()
+    let first = button_down(hwnd, lparam, MouseButton::Left);
+    let pos = lparam_point(lparam);
+    let second = with_shell(|s| s.app.input(Input::DoubleClick { pos })).flatten();
+    second.or(first)
 }
 
 fn button_up(lparam: LPARAM, button: MouseButton) -> Option<Effect> {

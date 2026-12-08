@@ -5,6 +5,7 @@
 //! and zooming around the cursor only change the view state, which is not a command.
 
 use super::move_tool::MoveDrag;
+use super::tools::ToolState;
 use super::{App, Request};
 use crate::ui::actions::action_for_key;
 use crate::ui::input::{Effect, Input, Key, Modifiers, MouseButton};
@@ -45,6 +46,8 @@ pub struct UiState {
     pub wheel_rest: f64,
     /// `\` is held: the compare view is on until it is released (spec 05 §7.5).
     pub compare_key: bool,
+    /// Toolbar hover, crop frame and tool drags (spec 05 §7.3, §8).
+    pub tools: ToolState,
 }
 
 impl App {
@@ -63,8 +66,7 @@ impl App {
                 None
             }
             Input::MouseDown { pos, button, mods } => self.mouse_down(pos, button, mods),
-            Input::DoubleClick { pos, mods } => self.double_click(pos, mods),
-            Input::MouseUp { button, .. } => {
+            Input::MouseUp { pos, button } => {
                 let ends = match self.ui.drag {
                     Some(Drag::Pan { button: b, .. }) => b == button,
                     Some(_) => button == MouseButton::Left,
@@ -73,17 +75,24 @@ impl App {
                 if ends {
                     self.end_drag();
                 }
+                if button == MouseButton::Left {
+                    self.tool_mouse_up(pos);
+                }
                 None
             }
+            Input::DoubleClick { pos } => self.double_click(pos),
             Input::CaptureLost => {
                 self.end_drag();
+                self.tool_cancel_drag();
                 None
             }
             Input::MouseLeave => {
                 self.end_drag();
+                self.tool_cancel_drag();
                 self.ui.cursor = None;
                 self.set_hover(None);
                 self.panel_hover(None);
+                self.toolbar_hover(None);
                 self.redraw = true;
                 None
             }
@@ -160,6 +169,8 @@ impl App {
         if self.ui.drag.is_none() {
             self.panel_hover(Some(pos));
         }
+        self.toolbar_hover(Some(pos));
+        self.tool_mouse_move(pos);
         // The status bar shows the canvas pixel under the pointer.
         let cell = |p: Option<Point>| {
             self.canvas_view()
@@ -201,22 +212,33 @@ impl App {
                 if pan && self.canvas_view().is_some() {
                     self.ui.drag = Some(Drag::Pan { last: pos, button });
                     self.render.interactive = true;
-                } else if button == MouseButton::Left && self.view.tool == Tool::Move {
-                    if let Some(d) = self.move_press(pos) {
-                        self.ui.drag = Some(Drag::Move(d));
+                } else if button == MouseButton::Left {
+                    if self.view.tool == Tool::Move {
+                        if let Some(d) = self.move_press(pos) {
+                            self.ui.drag = Some(Drag::Move(d));
+                        }
+                    } else {
+                        self.tool_mouse_down(pos, mods);
                     }
                 }
+                None
+            }
+            Some(Part::Toolbar) => {
+                self.toolbar_click(pos, button);
                 None
             }
             _ => None,
         }
     }
 
-    fn double_click(&mut self, pos: Point, mods: Modifiers) -> Option<Effect> {
+    /// After the `MouseDown` of the second press (spec 05 §7.4, §7.9, §8.2).
+    fn double_click(&mut self, pos: Point) -> Option<Effect> {
         match self.layout().hit(pos) {
-            Some(Part::Panel) => self.panel_double_click(pos, mods),
-            // Elsewhere the second press of a double click acts as a press.
-            _ => self.mouse_down(pos, MouseButton::Left, mods),
+            Some(Part::Panel) => self.panel_double_click(pos),
+            _ => {
+                self.tool_double_click(pos);
+                None
+            }
         }
     }
 
@@ -307,6 +329,10 @@ impl App {
     fn key_down(&mut self, key: Key, mods: Modifiers) -> Option<Effect> {
         // A text field takes its keys first; letter shortcuts are off meanwhile (spec 05 §7.5).
         if self.panel_key(key, mods) {
+            return None;
+        }
+        // The toolbar and tools own their keys (ui/tools); ui/actions has the rest.
+        if self.tool_key(key, mods) {
             return None;
         }
         match key {

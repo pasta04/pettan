@@ -125,8 +125,11 @@ impl Action {
     }
 }
 
-/// The keyboard table of spec 05 §7.5. `\` (compare) and `Enter` / `Esc` / arrows (tools)
-/// are handled by the app directly because they depend on the key being held or the tool.
+/// The keyboard table of spec 05 §7.5, except the keys of the toolbar and the tools
+/// (`V` `C` `S` `R` `H` `D`, `Ctrl+D`, `Ctrl+L`, `Enter`, `Esc`), which
+/// [`super::tools::tool_shortcut`] owns. `\` (compare) and the arrows (move tool) are handled
+/// by the app directly because they depend on the key being held or the tool. The labels of
+/// [`Action::shortcut_label`] still cover every key, for the menus.
 pub fn action_for_key(key: Key, m: Modifiers) -> Option<Action> {
     let ctrl = m.ctrl && !m.alt;
     let plain = !m.ctrl && !m.alt;
@@ -159,31 +162,11 @@ pub fn action_for_key(key: Key, m: Modifiers) -> Option<Action> {
                 Action::PasteAsTab
             }
         }
-        Key::Char('D') if ctrl && !m.shift => Action::AutoExtract,
-        Key::Char('L') if ctrl && !m.shift => Action::AutoStraighten,
         Key::Char('0') if plain && !m.shift => Action::ZoomFit,
         Key::Char('1') if plain && !m.shift => Action::ZoomActual,
         // "+" is Shift+";" on Japanese keyboards.
         Key::Plus if plain => Action::ZoomIn,
         Key::Minus if plain => Action::ZoomOut,
-        Key::Char('R') if plain => {
-            if m.shift {
-                Action::RotateCcw
-            } else {
-                Action::RotateCw
-            }
-        }
-        Key::Char('H') if plain => {
-            if m.shift {
-                Action::FlipVertical
-            } else {
-                Action::FlipHorizontal
-            }
-        }
-        Key::Char('D') if plain && !m.shift => Action::ToggleRegions,
-        Key::Char('V') if plain && !m.shift => Action::Tool(Tool::Move),
-        Key::Char('C') if plain && !m.shift => Action::Tool(Tool::Crop),
-        Key::Char('S') if plain && !m.shift => Action::Tool(Tool::Straighten),
         _ => return None,
     };
     Some(a)
@@ -248,25 +231,30 @@ mod tests {
             action_for_key(Key::Char('V'), CTRL_SHIFT),
             Some(Action::PasteAsLayer)
         );
-        assert_eq!(action_for_key(Key::Char('R'), NONE), Some(Action::RotateCw));
-        assert_eq!(action_for_key(Key::Char('R'), SHIFT), Some(Action::RotateCcw));
-        assert_eq!(action_for_key(Key::Char('H'), NONE), Some(Action::FlipHorizontal));
-        assert_eq!(action_for_key(Key::Char('H'), SHIFT), Some(Action::FlipVertical));
-        assert_eq!(action_for_key(Key::Char('D'), NONE), Some(Action::ToggleRegions));
-        assert_eq!(action_for_key(Key::Char('D'), CTRL), Some(Action::AutoExtract));
-        assert_eq!(action_for_key(Key::Char('L'), CTRL), Some(Action::AutoStraighten));
-        assert_eq!(
-            action_for_key(Key::Char('V'), NONE),
-            Some(Action::Tool(Tool::Move))
-        );
-        assert_eq!(
-            action_for_key(Key::Char('C'), NONE),
-            Some(Action::Tool(Tool::Crop))
-        );
-        assert_eq!(
-            action_for_key(Key::Char('S'), NONE),
-            Some(Action::Tool(Tool::Straighten))
-        );
+    }
+
+    /// One owner per key: this table and the tools' table never both claim a key.
+    #[test]
+    fn no_key_is_in_both_tables() {
+        use crate::ui::tools::tool_shortcut;
+        let mut keys: Vec<Key> = ('0'..='9').chain('A'..='Z').map(Key::Char).collect();
+        keys.extend([
+            Key::Plus,
+            Key::Minus,
+            Key::Tab,
+            Key::Enter,
+            Key::Escape,
+            Key::Space,
+            Key::Backslash,
+        ]);
+        for k in keys {
+            for m in [NONE, SHIFT, CTRL, CTRL_SHIFT] {
+                assert!(
+                    action_for_key(k, m).is_none() || tool_shortcut(k, m).is_none(),
+                    "{k:?} {m:?}"
+                );
+            }
+        }
     }
 
     #[test]

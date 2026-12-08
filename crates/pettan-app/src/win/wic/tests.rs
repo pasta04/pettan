@@ -269,6 +269,70 @@ fn exif_orientation_is_applied() {
     }
 }
 
+/// A 2400×1800 RGB image (4.3 MP, enough for a preview): white 400×400 block in the
+/// top-left corner, dark grey elsewhere.
+fn big_corner_buffer() -> EncodeBuffer {
+    let (w, h) = (2400u32, 1800u32);
+    let mut data = vec![40u8; (w * h * 3) as usize];
+    for y in 0..400 {
+        let row = (y * w * 3) as usize;
+        data[row..row + 400 * 3].fill(255);
+    }
+    EncodeBuffer {
+        width: w,
+        height: h,
+        pixel: EncodePixel::Rgb8,
+        data,
+    }
+}
+
+/// Spec 05 §9.4: the scaled decode of a JPEG, oriented like the full decode.
+#[test]
+fn jpeg_preview_is_a_scaled_oriented_decode() {
+    let dir = TempDir::new("preview");
+    let buf = big_corner_buffer();
+    let (w, h) = (buf.width, buf.height);
+    let jpeg = WicCodec.encode_memory(&buf, &opts(FileFormat::Jpeg)).unwrap();
+    for v in [1u16, 3, 6, 8] {
+        let path = dir.path(&format!("p{v}.jpg"));
+        std::fs::write(&path, with_exif_orientation(&jpeg, v)).unwrap();
+        let o = Orientation::from_exif(v);
+        let (fw, fh) = if o.swaps_axes() { (h, w) } else { (w, h) };
+        // A viewport that shows the image at 1/8 (300 px for 2400).
+        let fit = (fw / 8, fh / 8);
+        let p = WicCodec
+            .decode_preview(&path, fit)
+            .unwrap_or_else(|| panic!("orientation {v}: no preview"));
+        assert!(p.is_valid(), "orientation {v}");
+        assert_eq!((p.full_width, p.full_height), (fw, fh), "orientation {v}");
+        assert_eq!((p.width, p.height), (fw / 8, fh / 8), "orientation {v}");
+        let px = |x: u32, y: u32| p.pixels[((y * p.width + x) * 4) as usize];
+        let (cx, cy) = o.map(200, 200, w, h);
+        assert!(
+            px(cx / 8, cy / 8) > 200,
+            "orientation {v}: block not at ({cx}, {cy})"
+        );
+        let (dx, dy) = o.map(w - 200, h - 200, w, h);
+        assert!(px(dx / 8, dy / 8) < 80, "orientation {v}");
+        // Opaque: premultiplied alpha is full.
+        assert_eq!(p.pixels[3], 255);
+    }
+    // Shown larger than 1/2: the full decode is just as quick, so no preview.
+    let path = dir.path("p1.jpg");
+    assert!(WicCodec.decode_preview(&path, (2000, 1500)).is_none());
+    // No reduced decode for PNG; small images and missing files give none either.
+    let png = dir.path("p.png");
+    WicCodec.encode_file(&buf, &opts(FileFormat::Png), &png).unwrap();
+    assert!(WicCodec.decode_preview(&png, (300, 225)).is_none());
+    let small = dir.path("small.jpg");
+    let (corner, _, _) = corner_jpeg();
+    std::fs::write(&small, corner).unwrap();
+    assert!(WicCodec.decode_preview(&small, (4, 2)).is_none());
+    assert!(WicCodec
+        .decode_preview(&dir.path("missing.jpg"), (300, 225))
+        .is_none());
+}
+
 #[test]
 fn exif_is_carried_over_into_jpeg_with_orientation_reset() {
     let dir = TempDir::new("carry");

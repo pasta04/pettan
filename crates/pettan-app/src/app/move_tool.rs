@@ -4,7 +4,7 @@
 
 use super::{App, Request};
 use crate::ui::input::{Key, Modifiers};
-use crate::ui::move_tool::{self, LayerBox, MoveHit};
+use crate::ui::tools::move_tool::{self, LayerBox, MoveHit};
 use pettan_core::command::{Command, Tool};
 use pettan_core::geom::Point;
 use pettan_core::history::Origin;
@@ -52,7 +52,7 @@ fn transform_command(layer_id: LayerId, t: &LayerTransform) -> Command {
 impl App {
     /// The selected image layer of the active document, if the move tool can act on it.
     fn move_target(&self) -> Option<(DocId, LayerId, LayerBox)> {
-        let id = self.session.active?;
+        let id = self.edited_doc()?;
         let d = self.session.doc(id)?;
         let l = d.state.layer(d.state.selected_layer)?;
         match &l.kind {

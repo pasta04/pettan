@@ -8,13 +8,14 @@ use crate::jobs::{ImageDone, ImageTask};
 use crate::ui::actions::{Action, ExportFormat};
 use crate::ui::input::{AfterExport, Effect, SaveRequest};
 use crate::ui::menu::{self, MenuState};
+use crate::ui::toolbar::ToolButton;
 use crate::ui::TabKey;
 use pettan_core::command::{Command, TabDirection, ZoomMode};
 use pettan_core::geom::Point;
 use pettan_core::history::Origin;
 use pettan_core::image::Image;
 use pettan_core::model::DocId;
-use pettan_core::ops::{Axis, Quarter};
+
 use pettan_core::render::{render, OutFormat, Quality, RenderRequest};
 use pettan_core::{Error, ErrorCode};
 use std::path::{Path, PathBuf};
@@ -99,7 +100,14 @@ impl App {
                 on: !self.view.compare,
             },
             Action::ToggleRegions => Command::SetShowRegions { on: None },
-            Action::Tool(tool) => Command::SetTool { tool },
+            // The toolbar's operations: the same path as its buttons and keys (spec 05 §7.3).
+            Action::Tool(tool) => return self.toolbar_action(ToolButton::Tool(tool)),
+            Action::RotateCw => return self.toolbar_action(ToolButton::RotateRight),
+            Action::RotateCcw => return self.toolbar_action(ToolButton::RotateLeft),
+            Action::FlipHorizontal => return self.toolbar_action(ToolButton::FlipHorizontal),
+            Action::FlipVertical => return self.toolbar_action(ToolButton::FlipVertical),
+            Action::AutoExtract => return self.toolbar_action(ToolButton::AutoExtract),
+            Action::AutoStraighten => return self.toolbar_action(ToolButton::AutoStraighten),
             Action::CloseAllTabs => {
                 for p in self.pending_opens() {
                     self.cancel_open(p.job);
@@ -184,29 +192,13 @@ impl App {
             Action::ZoomActual => zoom(ZoomMode::Actual),
             Action::ZoomIn => zoom(ZoomMode::In),
             Action::ZoomOut => zoom(ZoomMode::Out),
-            Action::RotateCw => Command::Rotate90 {
-                document_id: None,
-                direction: Quarter::Cw,
-            },
-            Action::RotateCcw => Command::Rotate90 {
-                document_id: None,
-                direction: Quarter::Ccw,
-            },
-            Action::FlipHorizontal => Command::Flip {
-                document_id: None,
-                axis: Axis::Horizontal,
-            },
-            Action::FlipVertical => Command::Flip {
-                document_id: None,
-                axis: Axis::Vertical,
-            },
-            Action::AutoExtract => Command::AutoExtract { document_id: None },
-            Action::AutoStraighten => Command::AutoStraighten {
-                document_id: None,
-                method: Default::default(),
-            },
         };
         self.ui(cmd);
+        None
+    }
+
+    fn toolbar_action(&mut self, b: ToolButton) -> Option<Effect> {
+        self.press_button(b);
         None
     }
 
