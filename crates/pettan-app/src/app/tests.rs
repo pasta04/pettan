@@ -555,6 +555,59 @@ fn wheel_zooms_around_the_cursor_and_drag_pans() {
     assert_eq!(h.app.frame_model().image.unwrap().cursor, None);
 }
 
+/// Spec 05 §5: zooming with the cursor outside the image, panning and `set_zoom` never push
+/// the image out of the viewport.
+#[test]
+fn zoom_and_pan_keep_the_image_in_view() {
+    let (mut h, _renders) = windowed("input-keep");
+    let id = h.open("k.png", 400, 300);
+    let visible = |h: &Harness| h.app.canvas_view().unwrap().1.visible_region();
+    let wheel = |pos| Input::Wheel {
+        pos,
+        notches: 1.0,
+        horizontal: false,
+        mods: mods(),
+    };
+    let corner = h.app.canvas_view().unwrap().1.viewport;
+    let corner = Point::new(corner.right() - 2.0, corner.bottom() - 2.0);
+    for _ in 0..25 {
+        h.app.input(wheel(corner));
+        assert!(visible(&h).is_some(), "zoom {}", h.app.view.views[&id].zoom);
+    }
+    let shown = |h: &Harness| {
+        let (_, cv) = h.app.canvas_view().unwrap();
+        let r = cv.canvas_on_screen();
+        let vp = cv.viewport;
+        (
+            r.right().min(vp.right()) - r.x.max(vp.x),
+            r.bottom().min(vp.bottom()) - r.y.max(vp.y),
+        )
+    };
+    let (w, hh) = shown(&h);
+    assert!(w >= 63.0 && hh >= 63.0, "{w} × {hh}");
+
+    // A long middle-button drag stops with 64 px still on screen.
+    click(&mut h, Point::new(500.0, 400.0), MouseButton::Middle);
+    h.app.input(Input::MouseMove {
+        pos: Point::new(-50000.0, -50000.0),
+        mods: mods(),
+    });
+    h.app.input(Input::MouseUp {
+        pos: Point::new(-50000.0, -50000.0),
+        button: MouseButton::Middle,
+    });
+    let (w, hh) = shown(&h);
+    assert!(w >= 63.0 && hh >= 63.0, "{w} × {hh}");
+
+    // Zooming in by command around that far-off centre keeps the image too.
+    h.send(json!({"type": "set_zoom", "value": 32}), Origin::Ui);
+    let (w, hh) = shown(&h);
+    assert!(w >= 63.0 && hh >= 63.0, "{w} × {hh}");
+    // Fit still centres the whole image.
+    h.send(json!({"type": "set_zoom", "mode": "fit"}), Origin::Ui);
+    assert_eq!(h.app.view.views[&id].center, Point::new(200.0, 150.0));
+}
+
 #[test]
 fn tabs_switch_close_and_open() {
     let (mut h, _renders) = windowed("input-tabs");

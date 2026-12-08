@@ -136,9 +136,11 @@ impl App {
         self.ui.cursor = Some(pos);
         match self.ui.drag {
             Some(Drag::Pan { last, button }) => {
-                if let Some((id, _)) = self.canvas_view() {
+                if let Some((id, cv)) = self.canvas_view() {
+                    let keep = self.scale.px(view::KEEP_VISIBLE);
                     if let Some(v) = self.view.views.get_mut(&id) {
                         view::pan(v, pos.x - last.x, pos.y - last.y);
+                        view::clamp_center(v, cv.viewport_size(), cv.canvas, keep);
                     }
                 }
                 self.ui.drag = Some(Drag::Pan { last: pos, button });
@@ -319,6 +321,13 @@ impl App {
                     let z = view::step_zoom(v.zoom, steps as i32);
                     view::zoom_at(v, cv.viewport, cv.canvas, z, pos);
                 }
+                // Anchored at the cursor unless that would push the image out (spec 05 §5).
+                view::clamp_center(
+                    v,
+                    cv.viewport_size(),
+                    cv.canvas,
+                    self.scale.px(view::KEEP_VISIBLE),
+                );
                 self.update_render();
                 self.redraw = true;
             }

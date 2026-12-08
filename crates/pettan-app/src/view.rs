@@ -10,6 +10,9 @@ pub const MAX_ZOOM: f64 = 32.0;
 pub const ZOOM_STEP: f64 = 1.25;
 /// Margin around the canvas in "fit" mode, in DIPs.
 pub const FIT_MARGIN: f64 = 16.0;
+/// How much of the canvas stays inside the viewport on each axis after a zoom or pan, in
+/// DIPs (spec 05 §5). Less when the canvas itself is smaller on screen.
+pub const KEEP_VISIBLE: f64 = 64.0;
 
 /// Per document.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,6 +118,10 @@ impl CanvasView {
         }
     }
 
+    pub fn viewport_size(&self) -> Size {
+        Size::new(self.viewport.width, self.viewport.height)
+    }
+
     /// Window position of canvas point (0, 0).
     pub fn origin(&self) -> Point {
         let c = self.viewport.center();
@@ -185,6 +192,38 @@ pub fn zoom_at(v: &mut ViewState, viewport: Rect, canvas: Size, zoom: f64, ancho
 pub fn pan(v: &mut ViewState, dx: f64, dy: f64) {
     v.center = Point::new(v.center.x - dx / v.zoom, v.center.y - dy / v.zoom);
     v.fit = false;
+}
+
+/// The range of `center` on one axis that keeps at least `min(keep, extent on screen,
+/// viewport)` pixels of the canvas inside the viewport (spec 05 §5).
+fn center_range(canvas: f64, viewport: f64, zoom: f64, keep: f64) -> (f64, f64) {
+    let shown = (canvas * zoom).min(keep).min(viewport).max(0.0);
+    // The canvas spans [vc − c·z, vc + (W − c)·z] on screen, vc = viewport / 2. Its far
+    // edge must be at least `shown` past the viewport's near edge, and the other way round.
+    let slack = (viewport / 2.0 - shown) / zoom;
+    (-slack, canvas + slack)
+}
+
+/// Keeps part of the canvas on screen: moves `center` the least needed so that at least
+/// `keep` window pixels ([`KEEP_VISIBLE`] DIPs) of the canvas stay inside the viewport on
+/// each axis, or the canvas's whole extent when that is smaller (spec 05 §5). Applied after
+/// every zoom and pan, so the image cannot be lost off-screen.
+pub fn clamp_center(v: &mut ViewState, viewport: Size, canvas: Size, keep: f64) {
+    if v.zoom.is_nan() || v.zoom <= 0.0 || viewport.width <= 0.0 || viewport.height <= 0.0 {
+        return;
+    }
+    // `f64::clamp` panics on an inverted range, which rounding could produce.
+    let clamp = |c: f64, (lo, hi): (f64, f64)| if lo > hi { (lo + hi) / 2.0 } else { c.clamp(lo, hi) };
+    v.center = Point::new(
+        clamp(
+            v.center.x,
+            center_range(canvas.width, viewport.width, v.zoom, keep),
+        ),
+        clamp(
+            v.center.y,
+            center_range(canvas.height, viewport.height, v.zoom, keep),
+        ),
+    );
 }
 
 #[cfg(test)]
@@ -292,5 +331,108 @@ mod tests {
         let c = v.center;
         pan(&mut v, 20.0, -10.0);
         assert_eq!(v.center, Point::new(c.x - 10.0, c.y + 5.0));
+    }
+
+    /// Visible extent of the canvas inside the viewport on each axis, in window pixels.
+    fn shown(vp: Rect, canvas: Size, v: &ViewState) -> (f64, f64) {
+        let r = CanvasView::new(vp, canvas, v).canvas_on_screen();
+        let w = r.right().min(vp.right()) - r.x.max(vp.x);
+        let h = r.bottom().min(vp.bottom()) - r.y.max(vp.y);
+        (w, h)
+    }
+
+    fn size(r: Rect) -> Size {
+        Size::new(r.width, r.height)
+    }
+
+    #[test]
+    fn clamp_keeps_64_pixels_of_a_large_canvas_on_screen() {
+        let vp = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let canvas = Size::new(4000.0, 3000.0);
+        let mut v = ViewState {
+            zoom: 1.0,
+            center: Point::new(-5000.0, 9000.0),
+            fit: false,
+        };
+        clamp_center(&mut v, size(vp), canvas, 64.0);
+        // Moved the least: the right edge 64 px right of the viewport's left edge, the top
+        // edge 64 px above its bottom.
+        assert_eq!(v.center, Point::new(-436.0, 3336.0));
+        assert_eq!(shown(vp, canvas, &v), (64.0, 64.0));
+        // Inside the range nothing moves.
+        let mut u = ViewState {
+            center: Point::new(100.0, 2900.0),
+            ..v
+        };
+        clamp_center(&mut u, size(vp), canvas, 64.0);
+        assert_eq!(u.center, Point::new(100.0, 2900.0));
+        // The distance follows the DPI (128 px at 200%).
+        clamp_center(&mut v, size(vp), canvas, 128.0);
+        assert_eq!(v.center, Point::new(-372.0, 3272.0));
+    }
+
+    #[test]
+    fn clamp_keeps_a_small_canvas_whole() {
+        let vp = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let canvas = Size::new(40.0, 20.0);
+        let mut v = ViewState {
+            zoom: 1.0,
+            center: Point::new(900.0, -900.0),
+            fit: false,
+        };
+        clamp_center(&mut v, size(vp), canvas, 64.0);
+        assert_eq!(shown(vp, canvas, &v), (40.0, 20.0));
+        // Pushed against the left and bottom edges of the viewport, not further.
+        let r = CanvasView::new(vp, canvas, &v).canvas_on_screen();
+        assert_eq!((r.x, r.bottom()), (0.0, 800.0));
+        // A viewport narrower than the distance: the canvas still covers all of it.
+        let mut v = ViewState {
+            zoom: 2.0,
+            center: Point::new(-100.0, 100.0),
+            fit: false,
+        };
+        clamp_center(&mut v, Size::new(30.0, 30.0), Size::new(1000.0, 1000.0), 64.0);
+        assert_eq!(v.center, Point::new(7.5, 100.0));
+    }
+
+    #[test]
+    fn wheel_zoom_outside_the_canvas_cannot_lose_it() {
+        // Zooming in with the cursor in an empty corner used to push the image away.
+        let vp = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let canvas = Size::new(2000.0, 1000.0);
+        let mut v = ViewState::fitted(canvas, size(vp), 16.0);
+        let corner = Point::new(995.0, 795.0);
+        for _ in 0..30 {
+            let z = step_zoom(v.zoom, 1);
+            zoom_at(&mut v, vp, canvas, z, corner);
+            clamp_center(&mut v, size(vp), canvas, 64.0);
+            let (w, h) = shown(vp, canvas, &v);
+            assert!(w >= 63.0 && h >= 63.0, "zoom {}: {w} × {h}", v.zoom);
+        }
+        // Panning far away stops with the image still in view.
+        pan(&mut v, -1e6, -1e6);
+        clamp_center(&mut v, size(vp), canvas, 64.0);
+        let (w, h) = shown(vp, canvas, &v);
+        assert!(w >= 63.0 && h >= 63.0, "{w} × {h}");
+    }
+
+    #[test]
+    fn zoom_inside_the_canvas_stays_anchored() {
+        let vp = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let canvas = Size::new(4000.0, 3000.0);
+        let mut v = ViewState::fitted(canvas, size(vp), 16.0);
+        let anchor = Point::new(400.0, 300.0);
+        let before = CanvasView::new(vp, canvas, &v).to_canvas(anchor);
+        zoom_at(&mut v, vp, canvas, 4.0, anchor);
+        let unclamped = v.center;
+        clamp_center(&mut v, size(vp), canvas, 64.0);
+        assert_eq!(v.center, unclamped);
+        let after = CanvasView::new(vp, canvas, &v).to_canvas(anchor);
+        assert!(before.dist(after) <= 0.25);
+        // The fitted view is always within range.
+        let mut f = ViewState::fitted(canvas, size(vp), 16.0);
+        let c = f.center;
+        clamp_center(&mut f, size(vp), canvas, 64.0);
+        assert_eq!(f.center, c);
     }
 }

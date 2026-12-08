@@ -377,9 +377,12 @@ impl App {
         self.viewport = viewport;
         self.scale = scale;
         let margin = scale.px(view::FIT_MARGIN);
+        let keep = scale.px(view::KEEP_VISIBLE);
         for d in &self.session.docs {
             if let Some(v) = self.view.views.get_mut(&d.id) {
                 v.refit(d.state.frame.size, viewport, margin, false);
+                // A smaller window must not leave the image outside it either (spec 05 §5).
+                view::clamp_center(v, viewport, d.state.frame.size, keep);
             }
         }
         self.update_render();
@@ -410,12 +413,14 @@ impl App {
                     }
                     (None, None) => unreachable!("rejected by validate"),
                 }
+                view::clamp_center(v, viewport, canvas, self.scale.px(view::KEEP_VISIBLE));
                 json!({ "zoom": v.zoom })
             }
             Command::NudgeZoom { steps } => {
-                let (id, _) = self.active_canvas()?;
+                let (id, canvas) = self.active_canvas()?;
                 let v = self.view.views.get_mut(&id).expect("synced with the session");
                 set_zoom(v, view::step_zoom(v.zoom, steps));
+                view::clamp_center(v, self.viewport, canvas, self.scale.px(view::KEEP_VISIBLE));
                 json!({ "zoom": v.zoom })
             }
             Command::SetCompare { on } => {
