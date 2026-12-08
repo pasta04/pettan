@@ -39,8 +39,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
       - run: cargo test --release -p pettan-app -p pettan-mcp
+      - name: Test images
+        shell: pwsh
+        run: ./scripts/make-assets.ps1
       - name: Startup benchmark
         shell: pwsh
         run: ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
