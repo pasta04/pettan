@@ -196,7 +196,7 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 }
 ```
 
-- `structuredContent` は、合意したプロトコル版が `2025-06-18` 以降のときだけ付ける。
+- `structuredContent` は、合意したプロトコル版が `2025-06-18` 以降のときだけ付ける(失敗時も同じ)。
 - `get_preview` は `content` の先頭に画像(`CommandOutput.image`)を置く。`text` と `structuredContent` は
   `CommandOutput.json`(画像を含まない)で、他のツールと同じ規則で付ける。
 
@@ -221,8 +221,10 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 ```
 
 - 存在しないツール名: JSON-RPC エラー `-32602`、メッセージ `Unknown tool: <name>`。
-- 引数がスキーマに合わない(型違い、必須の欠落、未知のフィールド): ツールの結果として `invalid_argument` を返す
-  (モデルがメッセージを読んで直せるように)。
+- 引数がスキーマに合わない(型違い、必須の欠落、未知のフィールド、`arguments` がオブジェクトでない): ツールの結果として `invalid_argument` を返す
+  (モデルがメッセージを読んで直せるように)。メッセージは `"<ツール名> の引数が正しくありません: …"` で始める。
+  `arguments` の省略と `null` は `{}` と同じ。`arguments` に `type` があれば、別のコマンドに化けないよう `invalid_argument` にする。
+- 公開しないコマンド(§4 の末尾)の名前も「存在しないツール名」として扱う。
 
 ## 4. MCP ツール
 
@@ -267,7 +269,11 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 ### 4.1 `inputSchema`
 
 - 各ツールの `inputSchema` は JSON Schema(`type: "object"`、`additionalProperties: false`)。
-  01 §9 の引数表から起こす。全ツールに `document_id`(`integer`、省略可)を含める(`list_documents` と `activate_document` を除く。後者は必須)。
+  01 §9 の引数表から起こす。`list_documents` と `open_image`(対象のドキュメントを持たないコマンド。01 §9)を除く全ツールに
+  `document_id`(`integer`)を含める。`activate_document` では必須、他では省略可。
+- 最上位に `oneOf` / `anyOf` / `allOf` を使わない(受け付けない MCP クライアントがある)。
+  「どちらか一方」(`crop` の `rect` / `rotated_rect`、`extract_regions` の `regions` / `indices`)は `description` に書き、
+  検査は `Command::validate` に任せる。
 - 各プロパティに `description` を付ける。既定値、範囲、単位、列挙値の意味を書く。
 - スキーマは `pettan-core::mcp::tools` に Rust のコードとして定義する(`serde_json::json!`)。
   スキーマと `Command` の逆シリアライズがずれないよう、**全ツールについて「スキーマに合う最小の引数と全引数指定の例」を

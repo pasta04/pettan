@@ -10,6 +10,7 @@ pub mod export;
 pub mod geom;
 pub mod history;
 pub mod image;
+pub mod mcp;
 pub mod model;
 pub mod ops;
 pub mod overlay;

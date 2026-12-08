@@ -8,6 +8,10 @@ publish = false
 
 [dependencies]
 pettan-core = { workspace = true, features = ["image-codec", "synth"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
 
 [lints]
 workspace = true
