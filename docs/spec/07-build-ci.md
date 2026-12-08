@@ -120,7 +120,7 @@ cargo test --workspace                                                       # �
 cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
 cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
 git diff --exit-code streamdeck/src/params.generated.json
-(cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
+(cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build && npm run validate)
 ```
 
 (`streamdeck/` が存在しない段階では、その行を条件付きで飛ばす。)
@@ -215,7 +215,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: streamdeck/package-lock.json
       - run: npm ci
@@ -223,8 +223,11 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - run: npm run validate        # streamdeck validate com.pasta04.pettan.sdPlugin
+      - run: npm run validate        # streamdeck validate com.pasta04.pettan.sdPlugin --no-update-check
 ```
+
+- Node.js は 24(プラグインの実行環境と同じ。`vitest` 5 が 22.12 以降を要する。06 §1)。
+- `validate` と `pack` には `--no-update-check` を付け、CLI に同梱の検証ルールを使う(ビルドが外部の更新に左右されないように)。
 
 - まだ存在しない部分に対応するジョブ・ステップは、その部分を実装する PR で足す
   (最初から全部を書いて失敗させない)。
@@ -289,7 +292,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
       - run: npm ci
       - run: npm run build
       - run: npm run pack            # streamdeck pack com.pasta04.pettan.sdPlugin --output ../dist

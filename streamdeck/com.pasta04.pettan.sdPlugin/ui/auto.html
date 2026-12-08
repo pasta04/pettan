@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="utf-8" />
+		<title>自動処理</title>
+		<!-- Bundled, not loaded from the CDN (spec 06 §6). -->
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="pi.css" />
+	</head>
+	<body>
+		<sdpi-item label="処理">
+			<sdpi-select setting="kind" default="straighten">
+				<option value="straighten">自動水平補正</option>
+				<option value="extract">自動切り出し</option>
+				<option value="trim">自動トリミング</option>
+				<option value="levels">自動レベル補正</option>
+				<option value="white_balance">自動ホワイトバランス</option>
+				<option value="threshold">自動しきい値</option>
+			</sdpi-select>
+		</sdpi-item>
+	</body>
+</html>
