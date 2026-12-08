@@ -1,10 +1,18 @@
 //! `--bench-startup` output (spec 05 §12). Pure.
 
 use serde_json::json;
+use std::sync::OnceLock;
+
+/// Entering `main` (process loader and CRT start-up before it). Set by main.rs.
+pub static MAIN_MS: OnceLock<f64> = OnceLock::new();
+/// After the single-instance mutex and the first pipe instance (spec 05 §2 steps 1-2).
+pub static INSTANCE_MS: OnceLock<f64> = OnceLock::new();
 
 /// Milliseconds since process creation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StartupTimes {
+    pub main_ms: Option<f64>,
+    pub instance_ms: Option<f64>,
     pub window_shown_ms: Option<f64>,
     pub first_frame_ms: Option<f64>,
     /// Only when files were given on the command line.
@@ -20,6 +28,8 @@ impl StartupTimes {
     /// One JSON object, keys in the order of spec 05 §12; missing values are left out.
     pub fn to_json(&self) -> String {
         let ms = [
+            ("main_ms", self.main_ms),
+            ("instance_ms", self.instance_ms),
             ("window_shown_ms", self.window_shown_ms),
             ("first_frame_ms", self.first_frame_ms),
             ("first_image_ms", self.first_image_ms),
@@ -42,6 +52,8 @@ mod tests {
     #[test]
     fn json_shape() {
         let t = StartupTimes {
+            main_ms: None,
+            instance_ms: None,
             window_shown_ms: Some(21.44),
             first_frame_ms: Some(38.86),
             first_image_ms: None,

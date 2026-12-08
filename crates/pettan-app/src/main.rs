@@ -5,7 +5,10 @@
 #[cfg(windows)]
 fn main() {
     use pettan_app::win::{pipe, sys, window};
-    use pettan_app::{args, instance};
+    use pettan_app::{args, bench, instance};
+
+    // Cheap (one GetProcessTimes call); only reported with --bench-startup.
+    let _ = bench::MAIN_MS.set(sys::ms_since_process_start());
 
     // Step 1: command line.
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -36,6 +39,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let _ = bench::INSTANCE_MS.set(sys::ms_since_process_start());
     match instance {
         Some((_mutex, listener)) => {
             // Steps 3–8.

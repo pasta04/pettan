@@ -542,12 +542,13 @@ RAW は `GetPreview` / `GetThumbnail` で、先に仮の画像を表示する。
 GUI を人が見なくても検証できるように、次を用意する。CI で使う([08-implementation-plan.md](08-implementation-plan.md) §3)。
 
 - **`--bench-startup=<path>`**: §2 の `t1`・`t2`・`t3`(ファイル指定があれば)を、プロセス開始からのミリ秒で記録して終了する。
+  内訳を見るために、`main` に入った時刻 `main_ms` と、ミューテックスとパイプの最初のインスタンスを作り終えた時刻 `instance_ms` も記録する。
   プロセス開始時刻は `GetProcessTimes` の作成時刻を使う。値は小数第 1 位に丸め、`first_image_ms` はファイル指定が無ければ省く。
   ファイル指定があるときは、起動時の `open_image` がすべて終わった(失敗を含む)後の最初のフレームを `t3` とする。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
-{"window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 131.0, "exe_bytes": 2310144}
+{"main_ms": 4.1, "instance_ms": 4.6, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "first_image_ms": 131.0, "exe_bytes": 2310144}
 ```
 
 - **`--script=<path>`**: 1 行 1 コマンドの JSONL(`Command` の JSON)。起動時のファイルを開き終えた後、1 行ずつ `dispatch` し、

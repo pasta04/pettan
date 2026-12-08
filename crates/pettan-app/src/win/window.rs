@@ -321,6 +321,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
     }
     with_shell(|s| {
         if let Some(b) = &mut s.bench {
+            b.times.main_ms = crate::bench::MAIN_MS.get().copied();
+            b.times.instance_ms = crate::bench::INSTANCE_MS.get().copied();
             b.times.window_shown_ms = Some(sys::ms_since_process_start());
         }
         // Step 4: decode the files from the command line on the workers.

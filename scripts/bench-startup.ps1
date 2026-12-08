@@ -40,18 +40,20 @@ function Get-Median($values) {
 }
 
 function Format-Row([string] $label, $results) {
+    $main = Get-Median ($results | ForEach-Object { $_.main_ms })
+    $inst = Get-Median ($results | ForEach-Object { $_.instance_ms })
     $shown = Get-Median ($results | ForEach-Object { $_.window_shown_ms })
     $frame = Get-Median ($results | ForEach-Object { $_.first_frame_ms })
     $image = Get-Median ($results | ForEach-Object { $_.first_image_ms })
-    return "| $label | $shown | $frame | $image |"
+    return "| $label | $main | $inst | $shown | $frame | $image |"
 }
 
 $empty = Invoke-Bench @()
 $lines = @(
     "## 起動時間(中央値、各 $runs 回、ミリ秒)",
     "",
-    "| 条件 | window_shown_ms | first_frame_ms | first_image_ms |",
-    "|------|----------------:|---------------:|---------------:|",
+    "| 条件 | main_ms | instance_ms | window_shown_ms | first_frame_ms | first_image_ms |",
+    "|------|--------:|------------:|----------------:|---------------:|---------------:|",
     (Format-Row "ファイルなし" $empty)
 )
 if (Test-Path $photo) {
