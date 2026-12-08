@@ -473,6 +473,9 @@ impl Painter for D2dPainter<'_> {
             else {
                 return Size::new(0.0, 0.0);
             };
+            // Centred or trailing formats in an f32::MAX-wide box give a degenerate width
+            // (seen on the region labels): measure as leading text, the width is the same.
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             let mut m = DWRITE_TEXT_METRICS::default();
             if layout.GetMetrics(&mut m).is_err() {
                 return Size::new(0.0, 0.0);
