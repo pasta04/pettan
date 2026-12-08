@@ -266,7 +266,8 @@ r = g = b = out
 `export` ジョブは次を行う。
 
 1. `render(state, region = キャンバス全体, scale = 1, Final, adjustments = true)`。
-   出力は、可視の画像レイヤーに 16 bit のものがあり、かつ形式が PNG/TIFF なら `Rgba16`、それ以外は `Rgba8`。
+   出力は、形式が PNG/TIFF で、`bit_depth = 16` か、`bit_depth = auto` かつ可視の画像レイヤーに 16 bit のものがあるなら `Rgba16`、
+   それ以外は `Rgba8`(`bit_depth = 8` なら 16 bit のレイヤーがあっても 8 bit でレンダリングする)。
 2. 画素を走査して性質を調べる: `opaque`(全画素のアルファが最大)、`gray`(全画素で R = G = B)、
    `bilevel`(`gray` かつ全画素が 0 か最大値)。
 3. 保存する画素形式を決める。
@@ -346,6 +347,7 @@ pub trait Codec: Send + Sync {
 - ラベル: 各線のキャンバス座標(整数)を、縦線は上端、横線は左端に描く。
   5×7 のビットマップ数字フォント(`overlay.rs` に埋め込む。`0`〜`9` と `-`)を 2 倍に拡大し、
   黒の 1px 縁取り付きの白で描く。
+  ラベルは左(上)から順に描き、直前に描いたラベルの端から 6px 以内に始まるものは描かない(線は描く)。
 
 ### 9.2 検出枠 (`overlay = "regions"`)
 

@@ -16,6 +16,7 @@ crates/pettan-core/src/
 ├─ render/        # 02-imaging.md
 ├─ detect/        # 03-detection.md
 ├─ codec.rs       # Codec トレイト、image クレートによる実装(feature "image-codec")
+├─ export.rs      # 書き出しの保存形式の決定と画素の詰め直し(02 §7)
 ├─ command.rs     # Command, CommandOutput
 ├─ session.rs     # Session(タブの集合と状態)、コマンドの実行
 ├─ error.rs       # Error, ErrorCode
@@ -342,6 +343,26 @@ struct Gesture { origin: Origin, pushed: bool }   // pushed: ジェスチャー�
     `update_layer`(`transform` または `opacity` だけを変える場合)。
 - `undo` / `redo` は現在の状態を反対側に積んで入れ替える。空のときは `invalid_argument`(メッセージ「元に戻す操作がありません」)。
 - 履歴はタブごと。切り抜きで作ったタブは空の履歴から始まる。
+- `Angle` のまとめキーの `layer` は 0 とする(フレームはレイヤーに属さない)。
+- エントリの `label`(`undo`・`redo` の結果、UI の「元に戻す: …」)は次のとおり。
+
+| コマンド | label |
+|----------|-------|
+| `rotate` | 回転 |
+| `nudge_angle` | 角度の調整 |
+| `rotate_90` | 90 度回転 |
+| `flip` | 反転 |
+| `crop` | 切り抜き |
+| `reset_frame` | フレームのリセット |
+| `reset_angle` | 角度のリセット |
+| `set_adjustments`、`nudge_adjustment` | 調整 |
+| `reset_adjustments` | 調整のリセット |
+| `add_layer`、`AddLayerFromImage` | レイヤーの追加 |
+| `update_layer` | レイヤーの変更 |
+| `delete_layer` | レイヤーの削除 |
+| `auto_trim` | 自動トリミング |
+| `auto_straighten` | 自動水平補正 |
+| `auto_adjust` | 自動調整 |
 
 ## 8. セッション
 
@@ -371,16 +392,20 @@ pub struct Detection { pub frame: Frame, pub regions: Vec<Region> }   // frame �
 ```rust
 impl Session {
     /// 即時コマンドを実行する。ジョブコマンドを渡すと Error(internal)。
-    pub fn apply(&mut self, cmd: Command) -> Result<CommandOutput, Error>;
+    /// origin は要求の入口(05 §4)。履歴のジェスチャー(§7)が使う。
+    pub fn apply(&mut self, cmd: Command, origin: Origin) -> Result<CommandOutput, Error>;
 
-    /// ジョブコマンドの準備。引数の検査とスナップショットの取得を行う。
-    pub fn start_job(&mut self, cmd: Command) -> Result<Job, Error>;
+    /// ジョブコマンドの準備。引数の検査とスナップショットの取得を行う。origin はジョブが持ち、finish_job で使う。
+    pub fn start_job(&mut self, cmd: Command, origin: Origin) -> Result<Job, Error>;
 
     /// ジョブの結果を状態に反映し、応答を作る。
     pub fn finish_job(&mut self, out: JobOutput) -> Result<CommandOutput, Error>;
 
     /// テストとヘッドレス用: 種別を判定し、ジョブならその場で実行する。
-    pub fn execute_blocking(&mut self, cmd: Command, codec: &dyn Codec) -> Result<CommandOutput, Error>;
+    pub fn execute_blocking(&mut self, cmd: Command, origin: Origin, codec: &dyn Codec) -> Result<CommandOutput, Error>;
+
+    /// 履歴のまとめに使う時計を差し替える(テスト用。既定は Instant::now)。
+    pub fn set_clock(&mut self, clock: Arc<dyn Fn() -> Instant + Send + Sync>);
 }
 
 pub struct Job { /* コマンドと Document のスナップショットを持つ。Send */ }
@@ -432,7 +457,8 @@ pub struct OutputImage { pub bytes: Vec<u8>, pub mime_type: &'static str }
 ## 9. コマンド一覧
 
 `Command` は `#[serde(tag = "type", rename_all = "snake_case")]` の列挙型。
-`document_id?` は全コマンド共通で省略可能(省略時はアクティブなタブ)なので、表では省く。
+`document_id?` はドキュメントを対象にするコマンドに共通で省略可能(省略時はアクティブなタブ)なので、表では省く。
+対象を持たない `open_image`、`list_documents`、`switch_tab` と「表示」コマンドには `document_id` はない(指定すると未知のフィールドとして `invalid_argument`)。
 「種別」は 即 = 即時、J = ジョブ。「履歴」は アンドゥ履歴に積むか。
 
 ### 9.1 ドキュメント
@@ -451,6 +477,7 @@ pub struct OutputImage { pub bytes: Vec<u8>, pub mime_type: &'static str }
 - `path` は絶対パスのみ受け付ける(相対パスは `invalid_argument`)。
 - `export.format`: `"jpeg" | "png" | "tiff"`。省略時は拡張子から決める(`.jpg`/`.jpeg`、`.png`、`.tif`/`.tiff`)。決まらなければ `invalid_argument`。
 - `export.bit_depth`: `"auto" | 1 | 8 | 16`。規則は [02-imaging.md](02-imaging.md) §7。
+- `export.quality`: 1..=100。範囲外は `invalid_argument`(調整値と違って丸めない。保存の品質を黙って変えないため)。
 - `export.background`: `#rrggbb`。アルファを持てない形式(JPEG)で透明部分を埋める色。
 - `export` が成功したら `saved_revision` をジョブ開始時の `revision` にする。
 - `export_quick` の保存先: `source_path` の親フォルダに `"{拡張子なしファイル名}_{n}.{ext}"`。

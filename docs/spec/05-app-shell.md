@@ -139,8 +139,8 @@ UI 操作も IPC も、すべて `App::dispatch(Request)` を通る。
 ```
 dispatch(req):
     表示コマンド(set_zoom など)→ ビュー状態を変えて即応答
-    即時コマンド → session.apply(cmd) → 応答 → after_change()
-    ジョブコマンド → job = session.start_job(cmd)?
+    即時コマンド → session.apply(cmd, req.origin) → 応答 → after_change()
+    ジョブコマンド → job = session.start_job(cmd, req.origin)?
                    → ワーカーへ (job, req.reply) を送る
 ワーカー: out = job.run(&WicCodec, &cancel) → UI へ (out, reply) を送り WM_APP_JOB_DONE
 UI: result = session.finish_job(out) → reply(result) → after_change()

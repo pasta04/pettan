@@ -39,7 +39,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
 
 ### M3: コア(検出、コマンド、MCP)
 
-- [ ] **T3-1 セッションとコマンド**(01 §8〜§10、02 §7〜§9)
+- [x] **T3-1 セッションとコマンド**(01 §8〜§10、02 §7〜§9)
   - `Command` / `CommandOutput`、`Session::apply` / `start_job` / `finish_job` / `execute_blocking`、書き出し、プレビュー、オーバーレイ。
   - 検出系のコマンドは `unsupported` を返す仮実装でよい。
   - 受け入れ: 01 §9 の検出系以外の全コマンドについて、成功と主な失敗(`not_found`、`invalid_argument`、`unsaved_changes`、`file_exists`)のテスト。02 §10 の「書き出し」「プレビュー」。

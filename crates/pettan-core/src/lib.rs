@@ -3,14 +3,18 @@
 #![forbid(unsafe_code)]
 
 pub mod codec;
+pub mod command;
 pub mod error;
+pub mod export;
 pub mod geom;
 pub mod history;
 pub mod image;
 pub mod model;
 pub mod ops;
+pub mod overlay;
 pub mod params;
 pub mod render;
+pub mod session;
 #[cfg(feature = "synth")]
 pub mod synth;
 

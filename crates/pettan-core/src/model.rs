@@ -4,10 +4,59 @@ use crate::codec::FileFormat;
 use crate::geom::{normalize_angle, Affine, Point, RotRect, Size};
 use crate::image::Image;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub type DocId = u32;
 pub type LayerId = u32;
+
+/// One open tab (spec 01 §4).
+#[derive(Debug, Clone)]
+pub struct Document {
+    pub id: DocId,
+    pub title: String,
+    /// The opened file. Tabs cut out of it keep the original path.
+    pub source_path: Option<PathBuf>,
+    /// Made by cropping or pasting; must never be saved over `source_path` implicitly.
+    pub derived: bool,
+    pub state: DocState,
+    pub meta: Metadata,
+    /// +1 whenever `state` changes.
+    pub revision: u64,
+    pub saved_revision: Option<u64>,
+    pub history: crate::history::History,
+    /// Not rewound by undo, so layer ids are never reused.
+    pub next_layer_id: LayerId,
+}
+
+impl Document {
+    pub fn dirty(&self) -> bool {
+        self.saved_revision != Some(self.revision)
+    }
+
+    pub fn alloc_layer_id(&mut self) -> LayerId {
+        let id = self.next_layer_id;
+        self.next_layer_id += 1;
+        id
+    }
+}
+
+/// A detected scan region in canvas coordinates (spec 01 §9.2).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Region {
+    /// 1-based, in reading order.
+    pub index: u32,
+    #[serde(flatten)]
+    pub rect: RotRect,
+    pub confidence: f32,
+}
+
+/// The latest `detect_regions` result; valid only while the frame is unchanged (spec 01 §8).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Detection {
+    pub frame: Frame,
+    pub regions: Vec<Region>,
+}
 
 /// The part of a document that undo/redo restores.
 #[derive(Debug, Clone, PartialEq)]
