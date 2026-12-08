@@ -6,5 +6,18 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+pettan-core = { workspace = true, features = ["image-codec", "synth"] }
+serde_json.workspace = true
+base64.workspace = true
+
+# Only to find and stop the pettan.exe behind a pipe (spec 08 §3.1).
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
 [lints]
 workspace = true

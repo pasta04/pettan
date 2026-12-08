@@ -43,7 +43,7 @@ impl WorkImage {
         let n = img.pixel_count();
         let mut rgb = Vec::with_capacity(n);
         let mut alpha = Vec::with_capacity(n);
-        for p in img.data().chunks_exact(4) {
+        for p in img.data().as_chunks::<4>().0 {
             rgb.push([p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0]);
             alpha.push(p[3] as f32 / 255.0);
         }

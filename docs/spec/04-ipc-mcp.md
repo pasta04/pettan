@@ -17,7 +17,8 @@
   - `PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED`、最初のインスタンスには `FILE_FLAG_FIRST_PIPE_INSTANCE` も付ける。
   - `PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS`
   - インスタンス数 `PIPE_UNLIMITED_INSTANCES`、バッファ 64 KiB。
-  - 最初のインスタンスの作成が `ERROR_ACCESS_DENIED` で失敗した場合(同じユーザーが別のログオンセッションで起動済み)は、
+  - 最初のインスタンスは起動手順 2(05 §2。ミューテックスの直後、ウィンドウより前)で作る。
+    その作成が `ERROR_ACCESS_DENIED` で失敗した場合(同じユーザーが別のログオンセッションで起動済み)は、
     二次インスタンスとして振る舞う(05 §2.2)。
   - セキュリティ記述子: **現在のユーザーの SID にのみ** `GENERIC_READ | GENERIC_WRITE` を許す DACL
     (SDDL `D:P(A;;GRGW;;;{SID})` を `ConvertStringSecurityDescriptorToSecurityDescriptorW` で変換する)。
@@ -58,6 +59,10 @@ Windows の同期ハンドルは、読み込み待ちの間は同じハンドル
 ```
 
 - `pettan` はパイプのプロトコル番号。サーバーが知らない番号なら `ok: false` を返して切る。
+  番号はほかの検査より先に見る(新しい版のクライアントには、この理由を返す)。
+- そのほかの不正な最初の行(JSON でない、`role` が 3 種のどれでもない、知らないフィールド、`role` が `open` 以外なのに
+  `paths` / `activate` がある)も、`error` に日本語の理由を入れた `ok: false` を返して切る。
+- 最初の行より前の空行は無視する(§1.3)。
 - 5 秒以内に最初の行が来なければ切る。
 - `role: "open"`: `paths`(絶対パス)をそれぞれ `open_image` として実行する(結果は待たない)。
   `activate: true` ならウィンドウを前面に出す(最小化されていれば元に戻す)。応答を返したらサーバーから切る。
@@ -302,6 +307,9 @@ Stream Deck プラグイン用。JSON-RPC 2.0。
 - `execute` は 01 §9 の全コマンドを受け付ける(表示コマンドを含む。§9.6 の内部コマンドは除く)。
 - `get_preview` の結果には、画像を base64 にした `image_base64` フィールドを足して返す。
 - エラーは JSON-RPC のエラーとして返す: `code = -32000`、`message = Error.message`、`data = { "code": "<ErrorCode>" }`。
+- `id` の無い要求(JSON-RPC の通知)は実行するが応答しない。`execute` 以外の解釈エラー(`params` の形が違う、
+  未知のメソッド)は JSON-RPC のエラー(`-32602`、`-32601`)、行が JSON でなければ `-32700`。
+  `subscribe` / `unsubscribe` の `params` は省略、`null`、`{}` のどれか。
 - `export_quick` で `source_path` が無い場合、アプリは保存ダイアログを出し、利用者が選んだパスで書き出す
   (取り消されたら `cancelled`)。
 

@@ -59,12 +59,18 @@ opt-level = 2
 
 - `default-members` を OS 非依存のクレートにしておくことで、Linux で素の `cargo test` がそのまま通る。
 - `pettan-core` は `#![forbid(unsafe_code)]`。
+- `pettan-e2e` は、テスト対象の `pettan.exe` を見つけて止めるため(08 §3.1 の `GetNamedPipeServerProcessId` と `TerminateProcess`)
+  に限って `unsafe` を使う(`tests/e2e/src/lib.rs` の 2 関数)。製品のコードではないので、05 §1 の「`unsafe` は `pettan-app` の `win/` と `pettan-mcp` だけ」の例外とする。
 - `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
   (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
   ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
   `#[cfg(windows)]` の外に置き、Linux でもテストする。
 - `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
-  `CARGO_CFG_WINDOWS` が設定されているときだけマニフェストを埋め込む。
+  Windows 上でビルドし、かつ `CARGO_CFG_WINDOWS` が設定されているときだけ、リソース(マニフェスト、アイコン、
+  バージョン情報)を `embed-resource` で埋め込む。`.rc` とマニフェストは `build.rs` が `OUT_DIR` に書き出し、版は
+  `CARGO_PKG_VERSION` から取る。`rc.exe` は Windows SDK にしか無いので、Linux からの型チェック(clippy)では埋め込まない。
+  アイコン `crates/pettan-app/res/pettan.ico` は Stream Deck プラグインのアイコンと同じ絵で、
+  `streamdeck/scripts/icons.mjs`(`npm run icons`)が生成する。
 - MSVC の CRT を静的リンクする: `.cargo/config.toml` に
 
 ```toml
@@ -85,7 +91,7 @@ rustflags = ["-C", "target-feature=+crt-static"]
 | `image`(`default-features = false`、`jpeg`・`png`・`tiff`) | core(feature `image-codec`) | テストとヘッドレス用のコーデック |
 | (依存なし) | core(feature `synth`) | 合成スキャン画像の生成(03 §6)。テスト、ヘッドレス、e2e が使う |
 | `windows` | app、mcp、e2e | Win32 / COM。必要な feature だけ有効にする |
-| `embed-manifest` | app(build-dependencies) | マニフェストの埋め込み(`rc.exe` 不要) |
+| `embed-resource` | app(Windows ホストの build-dependencies) | マニフェスト、アイコン、バージョン情報の埋め込み(`rc.exe` を使う) |
 | `criterion` | core(dev) | ベンチ |
 
 使わないもの: 非同期ランタイム(`tokio` など)、HTTP、GUI フレームワーク、ログフレームワーク。
@@ -280,7 +286,10 @@ jobs:
       - name: Check versions
         shell: pwsh
         run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1      # e2e が使う画像(§5)
       - run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: Package
         shell: pwsh

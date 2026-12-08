@@ -11,7 +11,9 @@ import url from "node:url";
 
 import { ACTION_ICON_NAMES, PE, PLUGIN_ICON, categorySvg, iconSvg, keySvg, pluginSvg } from "../src/icons.ts";
 
-const root = path.join(path.dirname(url.fileURLToPath(import.meta.url)), "..", "com.pasta04.pettan.sdPlugin", "imgs");
+const here = path.dirname(url.fileURLToPath(import.meta.url));
+const root = path.join(here, "..", "com.pasta04.pettan.sdPlugin", "imgs");
+const appRes = path.join(here, "..", "..", "crates", "pettan-app", "res");
 
 function write(relative, content) {
 	const file = path.join(root, relative);
@@ -28,7 +30,30 @@ write("plugin/icon.svg", pluginSvg());
 
 write("plugin/icon.png", rasterPluginIcon(256));
 write("plugin/icon@2x.png", rasterPluginIcon(512));
+// The pettan.exe icon (spec 07 §7) is the same picture, so both stay in step.
+writeFileSync(path.join(appRes, "pettan.ico"), ico([16, 20, 24, 32, 40, 48, 64, 256]));
 console.log("icons written");
+
+/** ICO with one PNG image per size (PNG entries are accepted since Windows Vista). */
+function ico(sizes) {
+	const images = sizes.map((s) => rasterPluginIcon(s));
+	const header = Buffer.alloc(6 + 16 * sizes.length);
+	header.writeUInt16LE(0, 0);
+	header.writeUInt16LE(1, 2); // type: icon
+	header.writeUInt16LE(sizes.length, 4);
+	let offset = header.length;
+	sizes.forEach((s, i) => {
+		const e = 6 + 16 * i;
+		header[e] = s >= 256 ? 0 : s; // 0 means 256
+		header[e + 1] = s >= 256 ? 0 : s;
+		header.writeUInt16LE(1, e + 4); // planes
+		header.writeUInt16LE(32, e + 6); // bits per pixel
+		header.writeUInt32LE(images[i].length, e + 8);
+		header.writeUInt32LE(offset, e + 12);
+		offset += images[i].length;
+	});
+	return Buffer.concat([header, ...images]);
+}
 
 function distanceToSegment(px, py, [ax, ay], [bx, by]) {
 	const dx = bx - ax;

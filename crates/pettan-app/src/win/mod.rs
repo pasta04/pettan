@@ -2,6 +2,7 @@
 
 pub mod d2d;
 pub mod dialog;
+pub mod pipe;
 pub mod sys;
 pub mod wic;
 pub mod window;

@@ -279,10 +279,14 @@ fn read_icc(f: &IWICImagingFactory, frame: &IWICBitmapFrameDecode) -> Option<Vec
 }
 
 fn transform_options(o: Orientation) -> WICBitmapTransformOptions {
-    let rotate = match o.rotate {
-        90 => WICBitmapTransformRotate90,
-        180 => WICBitmapTransformRotate180,
-        270 => WICBitmapTransformRotate270,
+    // `Orientation` means "rotate clockwise, then flip". With both bits set, WIC's
+    // FlipRotator flips first, and flip-then-rotate-270 equals rotate-90-then-flip
+    // (EXIF 5, transpose; likewise 7), so the quarter turns swap when flipping.
+    // Seen on the Windows CI: EXIF 5 came out transverse before this.
+    let rotate = match (o.rotate, o.flip_horizontal) {
+        (90, false) | (270, true) => WICBitmapTransformRotate90,
+        (180, _) => WICBitmapTransformRotate180,
+        (270, false) | (90, true) => WICBitmapTransformRotate270,
         _ => WICBitmapTransformRotate0,
     };
     let flip = if o.flip_horizontal {
