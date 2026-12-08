@@ -202,6 +202,26 @@ fn output_to_canvas(req: &RenderRequest) -> Affine {
 
 /// Per-layer prepared adjustments (`None` when the layer's adjustments do not apply).
 fn prepare_layers(state: &DocState, req: &RenderRequest) -> Vec<Option<adjust::Prepared>> {
+    // Build any mip pyramid the bands will need *before* entering the parallel section:
+    // `ensure_mips` itself uses rayon inside a `OnceLock`, and initialising it from several
+    // rayon workers at once deadlocks (each blocked worker is one the initialiser needs).
+    let out_to_base = output_to_canvas(req).then(&state.frame.canvas_to_base());
+    for l in &state.layers {
+        if let LayerKind::Image {
+            pixels, transform, ..
+        } = &l.kind
+        {
+            if !l.visible || pixels.mips_ready() {
+                continue;
+            }
+            let l2b = transform.layer_to_base(pixels.width as f64, pixels.height as f64);
+            if let Some(b2l) = l2b.invert() {
+                if out_to_base.then(&b2l).det().abs().sqrt() >= 2.0 {
+                    pixels.ensure_mips();
+                }
+            }
+        }
+    }
     state
         .layers
         .iter()

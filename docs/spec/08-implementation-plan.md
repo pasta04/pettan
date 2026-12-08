@@ -43,7 +43,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
   - `Command` / `CommandOutput`、`Session::apply` / `start_job` / `finish_job` / `execute_blocking`、書き出し、プレビュー、オーバーレイ。
   - 検出系のコマンドは `unsupported` を返す仮実装でよい。
   - 受け入れ: 01 §9 の検出系以外の全コマンドについて、成功と主な失敗(`not_found`、`invalid_argument`、`unsaved_changes`、`file_exists`)のテスト。02 §10 の「書き出し」「プレビュー」。
-- [ ] **T3-2 検出**(03 全体)
+- [x] **T3-2 検出**(03 全体)
   - `detect_regions`、`estimate_skew`、`auto_trim`、`auto_adjust`、`auto_straighten`、`auto_extract`。合成画像の生成。
   - 受け入れ: 03 §6 の表の全テスト。
 - [ ] **T3-3 MCP とヘッドレスサーバー**(04 §3、§4、07 §4)

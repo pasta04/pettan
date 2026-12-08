@@ -707,11 +707,6 @@ fn unsupported_commands() {
         t.err(json!({"type": "set_tool", "tool": "crop"})),
         ErrorCode::Unsupported
     );
-    assert_eq!(t.err(json!({"type": "detect_regions"})), ErrorCode::Unsupported);
-    assert_eq!(
-        t.err(json!({"type": "auto_adjust", "kind": "levels"})),
-        ErrorCode::Unsupported
-    );
     assert_eq!(
         t.s.apply(
             Command::from_json(json!({"type": "get_preview"})).unwrap(),
@@ -833,4 +828,164 @@ fn png_roundtrip_with_image_codec() {
         .map(|(x, y, c)| back.image.sample(x, y, c) as u8)
         .collect();
     assert_eq!(got, rgb);
+}
+
+/// Writes a synthetic scan in the raw test format.
+fn write_synth(dir: &Path, name: &str, img: &Image) -> PathBuf {
+    let p = dir.join(name);
+    let buf = EncodeBuffer {
+        width: img.width,
+        height: img.height,
+        pixel: EncodePixel::Rgba8,
+        data: img.data().to_vec(),
+    };
+    std::fs::write(&p, raw_bytes(&buf)).unwrap();
+    p
+}
+
+fn two_photos() -> Image {
+    use crate::synth::{synth_scan, Bg, ItemKind, SynthItem};
+    let items = [
+        SynthItem {
+            rect: RotRect {
+                cx: 300.0,
+                cy: 300.0,
+                width: 400.0,
+                height: 300.0,
+                angle: 4.0,
+            },
+            kind: ItemKind::Photo,
+        },
+        SynthItem {
+            rect: RotRect {
+                cx: 850.0,
+                cy: 330.0,
+                width: 350.0,
+                height: 420.0,
+                angle: -6.0,
+            },
+            kind: ItemKind::Photo,
+        },
+    ];
+    synth_scan(1200, 700, Bg::Light, &items, 0.0, false, 21)
+}
+
+#[test]
+fn detection_jobs_through_the_session() {
+    let dir = tmpdir("detect");
+    let mut t = T::new();
+    let id = t.open(&write_synth(&dir, "scan.png", &two_photos()));
+    let r = t.ok(json!({"type": "detect_regions"}));
+    assert_eq!(r["regions"].as_array().unwrap().len(), 2);
+    assert_eq!(r["regions"][0]["index"], json!(1));
+    assert_eq!(t.info()["detection"].as_array().unwrap().len(), 2);
+    assert!(t
+        .run(json!({"type": "get_preview", "overlay": "regions"}))
+        .is_ok());
+    let out = t.ok(json!({"type": "auto_extract"}));
+    assert_eq!(out["documents"].as_array().unwrap().len(), 2);
+    assert_eq!(out["documents"][0]["title"], json!("scan (1)"));
+    assert_eq!(t.s.active, Some(id));
+    let sk = t.ok(json!({"type": "estimate_skew", "method": "edges"}));
+    assert_eq!(sk["method"], json!("edges"));
+    assert_eq!(
+        sk["correction_angle"].as_f64().unwrap(),
+        -sk["skew_angle"].as_f64().unwrap()
+    );
+    // Failures.
+    assert_eq!(
+        t.err(json!({"type": "detect_regions", "min_area_ratio": 2})),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        t.err(json!({"type": "detect_regions", "max_regions": 0})),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        t.err(json!({"type": "auto_adjust", "kind": "levels", "layer_id": 9})),
+        ErrorCode::NotFound
+    );
+}
+
+#[test]
+fn detection_conflicts_when_the_frame_changes() {
+    let dir = tmpdir("conflict");
+    let mut t = T::new();
+    t.open(&write_synth(&dir, "scan.png", &two_photos()));
+    let job =
+        t.s.start_job(
+            Command::from_json(json!({"type": "detect_regions"})).unwrap(),
+            Origin::Mcp,
+        )
+        .unwrap();
+    let out = job.run(&RawCodec, &AtomicBool::new(false)).unwrap();
+    t.ok(json!({"type": "rotate", "angle": 1}));
+    assert_eq!(t.s.finish_job(out).unwrap_err().code, ErrorCode::Conflict);
+    assert_eq!(t.info()["detection"], Value::Null, "nothing stored");
+    // Adjustment changes do not conflict, and closing the tab makes it not_found.
+    let job =
+        t.s.start_job(
+            Command::from_json(json!({"type": "detect_regions"})).unwrap(),
+            Origin::Mcp,
+        )
+        .unwrap();
+    let out = job.run(&RawCodec, &AtomicBool::new(false)).unwrap();
+    t.ok(json!({"type": "set_adjustments", "values": {"contrast": 10}}));
+    assert!(t.s.finish_job(out).is_ok());
+    let job =
+        t.s.start_job(
+            Command::from_json(json!({"type": "detect_regions"})).unwrap(),
+            Origin::Mcp,
+        )
+        .unwrap();
+    let out = job.run(&RawCodec, &AtomicBool::new(false)).unwrap();
+    t.ok(json!({"type": "close_document", "discard": true}));
+    assert_eq!(t.s.finish_job(out).unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
+fn auto_straighten_trim_and_adjust() {
+    use crate::synth::{synth_scan, Bg, ItemKind, SynthItem};
+    let dir = tmpdir("auto");
+    let mut t = T::new();
+    let it = SynthItem {
+        rect: RotRect {
+            cx: 500.0,
+            cy: 350.0,
+            width: 600.0,
+            height: 400.0,
+            angle: 3.0,
+        },
+        kind: ItemKind::Photo,
+    };
+    t.open(&write_synth(
+        &dir,
+        "tilt.png",
+        &synth_scan(1000, 700, Bg::Light, &[it], 0.0, false, 22),
+    ));
+    let r = t.ok(json!({"type": "auto_straighten"}));
+    assert_eq!(r["applied"], json!(true));
+    assert!((r["correction_angle"].as_f64().unwrap() + 3.0).abs() < 0.1, "{r}");
+    assert_eq!(t.ok(json!({"type": "undo"})), json!({"label": "自動水平補正"}));
+    let flat = SynthItem {
+        rect: RotRect {
+            cx: 400.0,
+            cy: 300.0,
+            width: 300.0,
+            height: 200.0,
+            angle: 0.0,
+        },
+        kind: ItemKind::Photo,
+    };
+    t.open(&write_synth(
+        &dir,
+        "flat.png",
+        &synth_scan(800, 600, Bg::Light, &[flat], 0.0, false, 23),
+    ));
+    let r = t.ok(json!({"type": "auto_trim"}));
+    let (w, h) = (r["width"].as_f64().unwrap(), r["height"].as_f64().unwrap());
+    assert!((w - 300.0).abs() <= 4.0 && (h - 200.0).abs() <= 4.0, "{r}");
+    let r = t.ok(json!({"type": "auto_adjust", "kind": "threshold"}));
+    assert_eq!(r["adjustments"]["binarize"]["enabled"], json!(true));
+    assert_eq!(t.ok(json!({"type": "undo"})), json!({"label": "自動調整"}));
 }

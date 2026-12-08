@@ -4,6 +4,7 @@
 
 pub mod codec;
 pub mod command;
+pub mod detect;
 pub mod error;
 pub mod export;
 pub mod geom;
@@ -15,7 +16,7 @@ pub mod overlay;
 pub mod params;
 pub mod render;
 pub mod session;
-#[cfg(feature = "synth")]
+#[cfg(any(test, feature = "synth"))]
 pub mod synth;
 
 pub use error::{Error, ErrorCode, Result};

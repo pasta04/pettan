@@ -1,12 +1,17 @@
 //! The set of open tabs and the execution of commands (spec 01 §8–§9).
 
 use crate::codec::{io_error, Codec, Decoded, EncodeBuffer, EncodeOptions, EncodePixel, FileFormat};
+use crate::command::{AutoAdjustKind, Background, SkewMethod};
 use crate::command::{BitDepth, Command, CommandOutput, NewLayerKind, OutputImage, Overlay, TabDirection};
+use crate::detect::auto::{self, AutoValues};
+use crate::detect::skew::{self, Skew};
+use crate::detect::{self, DetectOptions};
 use crate::error::{Error, ErrorCode, Result};
 use crate::export;
 use crate::geom::{Rect, RotRect};
 use crate::history::{CoalesceKey, History, Origin, ParamKey};
 use crate::image::{Image, PixelFormat};
+use crate::model::Frame;
 use crate::model::{Detection, DocId, DocState, Document, Layer, LayerId, LayerKind, Metadata, Region};
 use crate::ops::{self, LayerPatch};
 use crate::overlay::{self, RgbCanvas, View};
@@ -774,16 +779,37 @@ impl Session {
                     index,
                 }
             }
-            Command::DetectRegions { .. }
-            | Command::EstimateSkew { .. }
-            | Command::AutoTrim { .. }
-            | Command::AutoStraighten { .. }
-            | Command::AutoExtract { .. }
-            | Command::AutoAdjust { .. } => {
-                return Err(Error::new(
-                    ErrorCode::Unsupported,
-                    "検出と自動処理はまだ実装されていません",
-                ));
+            Command::DetectRegions {
+                background,
+                min_area_ratio,
+                max_regions,
+                ..
+            } => {
+                if !(0.0..=1.0).contains(&min_area_ratio) {
+                    return Err(Error::invalid(format!(
+                        "min_area_ratio は 0〜1 で指定してください: {min_area_ratio}"
+                    )));
+                }
+                if max_regions == 0 {
+                    return Err(Error::invalid("max_regions は 1 以上で指定してください"));
+                }
+                let opts = DetectOptions {
+                    background,
+                    min_area_ratio,
+                    max_regions: max_regions as usize,
+                };
+                self.detect_job(target, DetectTask::Regions(opts))?
+            }
+            Command::EstimateSkew { method, .. } => self.detect_job(target, DetectTask::Skew(method))?,
+            Command::AutoTrim { background, .. } => self.detect_job(target, DetectTask::Trim(background))?,
+            Command::AutoStraighten { method, .. } => {
+                self.detect_job(target, DetectTask::Straighten(method))?
+            }
+            Command::AutoExtract { .. } => self.detect_job(target, DetectTask::Extract)?,
+            Command::AutoAdjust { layer_id, kind, .. } => {
+                let id = self.resolve(target)?;
+                let layer = self.layer_or_selected(id, layer_id)?;
+                self.detect_job(Some(id), DetectTask::Adjust { layer, kind })?
             }
             other => {
                 return Err(Error::internal(format!(
@@ -792,6 +818,15 @@ impl Session {
             }
         };
         Ok(Job { origin, kind })
+    }
+
+    fn detect_job(&self, target: Option<DocId>, task: DetectTask) -> Result<JobKind> {
+        let id = self.resolve(target)?;
+        Ok(JobKind::Detect {
+            doc: id,
+            state: self.state(id)?.clone(),
+            task,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -880,7 +915,77 @@ impl Session {
                     self.add_image_layer(doc, image, name, index, out.origin)?,
                 ))
             }
+            OutputKind::Detect { doc, frame, result } => self
+                .finish_detect(doc, frame, result, out.origin)
+                .map(CommandOutput::json),
         }
+    }
+
+    /// `finish_job` rules for detection jobs (spec 01 §8.1).
+    fn finish_detect(
+        &mut self,
+        id: DocId,
+        frame: Frame,
+        result: DetectResult,
+        origin: Origin,
+    ) -> Result<Value> {
+        let current = self.state(id)?.frame;
+        let frame_bound = !matches!(result, DetectResult::Adjust { .. });
+        if frame_bound && current != frame {
+            return Err(Error::new(
+                ErrorCode::Conflict,
+                "処理中に画像の回転や切り抜きが変わったため、結果を捨てました。もう一度実行してください",
+            ));
+        }
+        Ok(match result {
+            DetectResult::Regions(regions) => {
+                let v = json!({"regions": regions});
+                self.detections.insert(id, Detection { frame, regions });
+                v
+            }
+            DetectResult::Skew(sk) => skew_json(&sk),
+            DetectResult::Trim(rect) => {
+                let next = ops::crop_rect(self.state(id)?, &rect)?;
+                self.commit(id, next, "自動トリミング", None, origin)?;
+                self.size_json(id)?
+            }
+            DetectResult::Straighten(sk) => {
+                let corr = sk.correction_angle();
+                // spec 01 §9.2: apply only when confident and not negligible.
+                let applied = sk.confidence >= 0.3 && corr.abs() >= 0.02;
+                if applied {
+                    let next = ops::rotate(self.state(id)?, corr, ops::RotateMode::Crop)?;
+                    self.commit(id, next, "自動水平補正", None, origin)?;
+                }
+                let mut v = skew_json(&sk);
+                v["applied"] = json!(applied);
+                v
+            }
+            DetectResult::Extract(regions) => {
+                let picked: Vec<u32> = regions
+                    .iter()
+                    .filter(|r| r.confidence >= 0.5)
+                    .map(|r| r.index)
+                    .collect();
+                let rj = json!(regions);
+                self.detections.insert(id, Detection { frame, regions });
+                let docs = if picked.is_empty() {
+                    json!([])
+                } else {
+                    self.extract(id, None, Some(picked), 0.0)?["documents"].take()
+                };
+                json!({"regions": rj, "documents": docs})
+            }
+            DetectResult::Adjust { layer, values } => {
+                let mut next = self.state(id)?.clone();
+                let l = next
+                    .layer_mut(layer)
+                    .ok_or_else(|| Error::not_found(format!("レイヤー {layer} が見つかりません")))?;
+                values.apply(l.adjust_mut());
+                self.commit(id, next, "自動調整", None, origin)?;
+                self.adjustments_out(id, layer)?
+            }
+        })
     }
 
     /// For tests and the headless server: runs jobs inline.
@@ -959,6 +1064,43 @@ enum JobKind {
         name: String,
         index: Option<i64>,
     },
+    Detect {
+        doc: DocId,
+        state: DocState,
+        task: DetectTask,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DetectTask {
+    Regions(DetectOptions),
+    Skew(SkewMethod),
+    Trim(Background),
+    Straighten(SkewMethod),
+    Extract,
+    Adjust { layer: LayerId, kind: AutoAdjustKind },
+}
+
+#[derive(Debug)]
+enum DetectResult {
+    Regions(Vec<Region>),
+    Skew(Skew),
+    Trim(Rect),
+    Straighten(Skew),
+    Extract(Vec<Region>),
+    Adjust { layer: LayerId, values: AutoValues },
+}
+
+fn skew_json(s: &Skew) -> Value {
+    json!({
+        "skew_angle": s.skew_angle,
+        "correction_angle": s.correction_angle(),
+        "confidence": s.confidence,
+        "method": match s.method {
+            SkewMethod::Content => "content",
+            _ => "edges",
+        },
+    })
 }
 
 /// What a finished job hands back to [`Session::finish_job`].
@@ -990,6 +1132,12 @@ enum OutputKind {
         name: String,
         index: Option<i64>,
     },
+    Detect {
+        doc: DocId,
+        /// Frame at job start, for the conflict check and the stored detection.
+        frame: Frame,
+        result: DetectResult,
+    },
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<()> {
@@ -1005,9 +1153,10 @@ impl Job {
     pub fn document_id(&self) -> Option<DocId> {
         match &self.kind {
             JobKind::Open { .. } => None,
-            JobKind::Export { doc, .. } | JobKind::Preview { doc, .. } | JobKind::LayerImage { doc, .. } => {
-                Some(*doc)
-            }
+            JobKind::Export { doc, .. }
+            | JobKind::Preview { doc, .. }
+            | JobKind::LayerImage { doc, .. }
+            | JobKind::Detect { doc, .. } => Some(*doc),
         }
     }
 
@@ -1035,6 +1184,27 @@ impl Job {
                     name,
                     index,
                 }
+            }
+            JobKind::Detect { doc, state, task } => {
+                let frame = state.frame;
+                let result = match task {
+                    DetectTask::Regions(opts) => {
+                        DetectResult::Regions(detect::detect_regions(&state, &opts, cancel)?)
+                    }
+                    DetectTask::Skew(m) => DetectResult::Skew(skew::estimate(&state, m, cancel)?),
+                    DetectTask::Trim(bg) => DetectResult::Trim(auto::trim_rect(&state, bg, cancel)?),
+                    DetectTask::Straighten(m) => DetectResult::Straighten(skew::estimate(&state, m, cancel)?),
+                    DetectTask::Extract => DetectResult::Extract(detect::detect_regions(
+                        &state,
+                        &DetectOptions::default(),
+                        cancel,
+                    )?),
+                    DetectTask::Adjust { layer, kind } => DetectResult::Adjust {
+                        layer,
+                        values: auto::auto_adjust(&state, layer, kind, cancel)?,
+                    },
+                };
+                OutputKind::Detect { doc, frame, result }
             }
             JobKind::Export {
                 doc,

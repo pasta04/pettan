@@ -542,6 +542,7 @@ Region = { index, cx, cy, width, height, angle, confidence }   // index は 1 �
 - `nudge_angle`: `rotate(delta, keep)` と同じ結果。微小な回転を連続して行うためのもので、
   大きさを変えない。結果の `angle` は適用後の `fine_angle`(§5)。
 - `reset_angle`: `fine_angle` を 0 に戻す(90 度単位の回転と切り抜きは保つ)。結果は `{angle: 0}`。
+- `detect_regions`: `min_area_ratio` は 0..=1、`max_regions` は 1 以上。外れたら `invalid_argument`。
 - `auto_straighten`: `estimate_skew` を行い、`confidence >= 0.3` かつ `|correction_angle| >= 0.02` なら
   `rotate(correction_angle, crop)` を適用して `applied = true`。そうでなければ何もしない。
 - `auto_extract`: `detect_regions` → `confidence >= 0.5` の領域だけを `extract_regions`。1 つも無ければ
