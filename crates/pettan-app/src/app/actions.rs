@@ -99,7 +99,10 @@ impl App {
             Action::ToggleCompare => Command::SetCompare {
                 on: !self.view.compare,
             },
-            Action::ToggleRegions => Command::SetShowRegions { on: None },
+            Action::ToggleRegions => {
+                self.toggle_regions();
+                return None;
+            }
             // The toolbar's operations: the same path as its buttons and keys (spec 05 §7.3).
             Action::Tool(tool) => return self.toolbar_action(ToolButton::Tool(tool)),
             Action::RotateCw => return self.toolbar_action(ToolButton::RotateRight),
@@ -335,6 +338,21 @@ impl App {
                 }
             }
             AfterExport::Quit => self.quit_requested = true,
+        }
+    }
+
+    /// `D` and the menu's "検出枠を表示" (spec 05 §7.5, §7.9). Toggles the regions; when the
+    /// active document has no detection results, detects them first (like MCP `detect_regions`
+    /// with its defaults, without extracting) and the finished job shows them.
+    pub(super) fn toggle_regions(&mut self) {
+        let Some(id) = self.session.active else {
+            self.ui(Command::SetShowRegions { on: None });
+            return;
+        };
+        if self.session.valid_detection(id).is_some_and(|r| !r.is_empty()) {
+            self.ui(Command::SetShowRegions { on: None });
+        } else if !self.detecting(id) {
+            self.ui(Command::detect_regions(None));
         }
     }
 

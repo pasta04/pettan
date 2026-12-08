@@ -348,6 +348,16 @@ pub enum Command {
 }
 
 impl Command {
+    /// `detect_regions` with every argument at its default, as MCP fills them in.
+    pub fn detect_regions(document_id: Option<DocId>) -> Command {
+        Command::DetectRegions {
+            document_id,
+            background: Background::default(),
+            min_area_ratio: d_min_area(),
+            max_regions: d_max_regions(),
+        }
+    }
+
     /// Parses a JSON command and checks the "exactly one of" rules (spec 01 §8.3).
     pub fn from_json(v: serde_json::Value) -> Result<Command> {
         let cmd: Command = serde_json::from_value(v)

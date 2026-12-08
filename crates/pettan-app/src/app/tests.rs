@@ -656,3 +656,6 @@ fn status_bar_angle_is_the_fine_angle() {
 
 #[path = "tests_edit.rs"]
 mod edit;
+
+#[path = "tests_regions.rs"]
+mod regions;

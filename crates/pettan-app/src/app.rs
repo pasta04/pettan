@@ -241,6 +241,14 @@ impl App {
         };
         if job.detect && r.is_ok() {
             self.view.show_regions = true;
+            let none = job
+                .doc
+                .and_then(|d| self.session.valid_detection(d))
+                .is_some_and(<[_]>::is_empty);
+            if none && job.origin == Origin::Ui {
+                // Otherwise `D` would seem to do nothing (spec 05 §7.9).
+                self.show_toast("原稿が見つかりませんでした(検出結果 0 件)".to_string(), false);
+            }
         }
         // `finish_job` makes an opened document active.
         let opened = (job.opening.is_some() && r.is_ok())
@@ -270,6 +278,13 @@ impl App {
     fn preview_fit(&self) -> Option<(u32, u32)> {
         let (w, h) = (self.viewport.width.round(), self.viewport.height.round());
         (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+    }
+
+    /// Whether a `detect_regions` of `doc` is running.
+    fn detecting(&self, doc: DocId) -> bool {
+        self.jobs
+            .values()
+            .any(|j| j.detect && j.doc == Some(doc) && !j.cancel.load(Ordering::Relaxed))
     }
 
     fn cancel_jobs_of(&mut self, doc: DocId) {

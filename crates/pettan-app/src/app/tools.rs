@@ -320,7 +320,7 @@ impl App {
         };
         match s {
             ToolShortcut::Button(b) => self.press_button(b),
-            ToolShortcut::ToggleRegions => self.tool_command(Command::SetShowRegions { on: None }),
+            ToolShortcut::ToggleRegions => self.toggle_regions(),
             ToolShortcut::Confirm if self.view.tool == Tool::Crop => self.confirm_crop(),
             ToolShortcut::Cancel if self.ui.tools.drag.is_some() => self.tool_cancel_drag(),
             ToolShortcut::Cancel if self.view.tool == Tool::Crop => {
