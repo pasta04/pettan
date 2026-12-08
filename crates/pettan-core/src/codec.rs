@@ -217,8 +217,10 @@ mod image_codec {
         let bad = || Error::internal("エンコード用のバッファの大きさが合いません");
         let u16s = || -> Vec<u16> {
             buf.data
-                .chunks_exact(2)
-                .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&c| u16::from_ne_bytes(c))
                 .collect()
         };
         let img = match buf.pixel {

@@ -1381,7 +1381,7 @@ fn checkerboard(img: &Image) -> RgbCanvas {
     debug_assert_eq!(img.format, PixelFormat::Rgba8);
     let (w, h) = (img.width, img.height);
     let mut data = Vec::with_capacity(w as usize * h as usize * 3);
-    for (i, p) in img.data().chunks_exact(4).enumerate() {
+    for (i, p) in img.data().as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i as u32 % w, i as u32 / w);
         let bg = if (x / 16 + y / 16) % 2 == 0 { 0xc8u32 } else { 0xf0 };
         let a = p[3] as u32;
