@@ -1,12 +1,16 @@
 //! Toolbar clicks, the crop and straighten tools, the detection overlay and their keys
-//! (spec 05 §7.3, §7.5, §7.9, §8.2, §8.3). The geometry is in `ui::tools`; this file only
+//! (spec 05 §7.3, §7.5, §7.9, §7.10, §8.2, §8.3). The geometry is in `ui::tools`; this file only
 //! keeps the drag state and turns finished gestures into commands for [`App::dispatch`].
 
+use super::input::Drag;
+use super::move_tool::MoveGrab;
 use super::{App, Request};
 use crate::ui::input::{Key, Modifiers, MouseButton};
 use crate::ui::overlay;
 use crate::ui::toolbar::{ToolButton, ToolbarLayout, ToolbarModel};
 use crate::ui::tools::crop::{self, CropHit};
+use crate::ui::tools::cursor::{self, CursorContext, CursorKind, Grip};
+use crate::ui::tools::move_tool;
 use crate::ui::tools::{straighten, tool_shortcut, CropModel, OutsideModel, ToolShortcut, ToolsModel};
 use crate::ui::Part;
 use pettan_core::command::{Command, Tool};
@@ -169,21 +173,13 @@ impl App {
 
     /// A left press on the canvas. Returns whether a tool took it.
     pub(super) fn tool_mouse_down(&mut self, pos: Point, mods: Modifiers) -> bool {
-        let Some((_, cv)) = self.canvas_view() else {
+        if self.canvas_view().is_none() {
             return false;
-        };
+        }
         match self.view.tool {
             Tool::Crop => {
-                let Some((_, frame, rect)) = self.crop_frame() else {
+                let Some((grip, rect, p)) = self.crop_press(pos) else {
                     return false;
-                };
-                let p = cv.to_canvas(pos);
-                let tol = self.scale.px(crop::HANDLE_GRAB) / cv.zoom;
-                let grip = match crop::hit_test(&rect, p, tol) {
-                    CropHit::Handle(h) => CropGrip::Handle(h),
-                    CropHit::Inside => CropGrip::Move,
-                    CropHit::Outside if crop::is_initial(&rect, frame.size) => CropGrip::New,
-                    CropHit::Outside => CropGrip::Rotate,
                 };
                 self.ui.tools.drag = Some(ToolDrag::Crop {
                     grip,
@@ -331,6 +327,69 @@ impl App {
             ToolShortcut::Confirm | ToolShortcut::Cancel => return false,
         }
         true
+    }
+
+    /// What a crop-tool press at window point `pos` grabs: the grip, the frame and the
+    /// canvas point (spec 05 §8.2).
+    fn crop_press(&self, pos: Point) -> Option<(CropGrip, RotRect, Point)> {
+        let (_, cv) = self.canvas_view()?;
+        let (_, frame, rect) = self.crop_frame()?;
+        let p = cv.to_canvas(pos);
+        let tol = self.scale.px(crop::HANDLE_GRAB) / cv.zoom;
+        let grip = match crop::hit_test(&rect, p, tol) {
+            CropHit::Handle(h) => CropGrip::Handle(h),
+            CropHit::Inside => CropGrip::Move,
+            CropHit::Outside if crop::is_initial(&rect, frame.size) => CropGrip::New,
+            CropHit::Outside => CropGrip::Rotate,
+        };
+        Some((grip, rect, p))
+    }
+
+    /// The mouse cursor for the pointer's position and the current drag (spec 05 §7.10).
+    pub fn cursor_kind(&self) -> CursorKind {
+        let crop_grip = |g: CropGrip, rect: &RotRect| match g {
+            CropGrip::Handle(h) => Grip::Resize(cursor::crop_handle_direction(rect, h)),
+            CropGrip::Move => Grip::Translate,
+            CropGrip::Rotate => Grip::Rotate,
+            CropGrip::New => Grip::Draw,
+        };
+        let move_grip = |g: MoveGrab| match g {
+            MoveGrab::Translate => Some(Grip::Translate),
+            MoveGrab::Rotate => Some(Grip::Rotate),
+            MoveGrab::Handle(i) => self
+                .move_handles()
+                .map(|hs| Grip::Resize(cursor::move_handle_direction(&hs, i))),
+        };
+        let drag = match (self.ui.drag, self.ui.tools.drag) {
+            (Some(Drag::Move(d)), _) => move_grip(d.grab),
+            (_, Some(ToolDrag::Crop { grip, .. })) => {
+                let rect = self.crop_frame().map(|(_, _, r)| r);
+                rect.map(|r| crop_grip(grip, &r))
+            }
+            (_, Some(ToolDrag::Line { .. })) => Some(Grip::Draw),
+            _ => None,
+        };
+        let pos = self.ui.cursor;
+        let over_canvas = self.ui.drag.is_none()
+            && self.canvas_view().is_some()
+            && pos.is_some_and(|p| self.layout().hit(p) == Some(Part::Canvas));
+        let hover = match pos.filter(|_| over_canvas) {
+            None => None,
+            Some(p) => match self.view.tool {
+                Tool::Hand => None,
+                Tool::Move => self
+                    .move_handles()
+                    .map(|hs| cursor::move_grip(&hs, move_tool::hit(&hs, p, self.scale))),
+                Tool::Crop => self.crop_press(p).map(|(g, r, _)| crop_grip(g, &r)),
+                Tool::Straighten => Some(Grip::Draw),
+            },
+        };
+        cursor::cursor_for(&CursorContext {
+            panning: matches!(self.ui.drag, Some(Drag::Pan { .. })),
+            drag,
+            pan_ready: over_canvas && (self.ui.space || self.view.tool == Tool::Hand),
+            hover,
+        })
     }
 }
 

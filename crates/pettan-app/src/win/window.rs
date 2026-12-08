@@ -10,7 +10,9 @@ use crate::jobs::{JobEvent, WorkerPool};
 use crate::renderer::{RenderResult, RenderThread};
 use crate::script::{Script, ScriptStatus};
 use crate::ui::input::{AfterExport, Effect, Input, Key, Modifiers, MouseButton, SaveRequest};
+use crate::ui::tools::cursor::CursorKind;
 use crate::ui::{self, theme, Scale};
+use crate::win::cursor::Cursors;
 use crate::win::d2d::{self, Device, DeviceKind, Graphics, HardwareResult, WindowTarget};
 use crate::win::wic::WicCodec;
 use crate::win::{clipboard, dialog, menu, pipe, sys};
@@ -129,6 +131,9 @@ struct Shell {
     force_close: bool,
     /// The high half of a UTF-16 surrogate pair from `WM_CHAR`.
     high_surrogate: Option<u16>,
+    /// Mouse cursors and the one last set (spec 05 §7.10).
+    cursors: Cursors,
+    cursor_shown: Option<CursorKind>,
 }
 
 thread_local! {
@@ -403,6 +408,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         confirm_close: !args.is_test_run(),
         force_close: false,
         high_surrogate: None,
+        cursors: Cursors::default(),
+        cursor_shown: None,
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.on_size());
@@ -492,6 +499,9 @@ impl Shell {
         if self.app.take_redraw() {
             invalidate(self.hwnd);
         }
+        // WM_SETCURSOR only comes with mouse moves outside a capture; keys (Space) and
+        // drags change the cursor too.
+        self.show_cursor(false);
         let serial = self.app.toast_serial();
         if self.app.has_toast() && serial != self.toast_timer_serial {
             self.toast_timer_serial = serial;
@@ -505,6 +515,18 @@ impl Shell {
                 );
             }
         }
+    }
+
+    /// Sets the cursor for the pointer's place and the current drag (spec 05 §7.10).
+    /// Unless `force` (WM_SETCURSOR), only when it changed and the pointer is ours.
+    fn show_cursor(&mut self, force: bool) {
+        let kind = self.app.cursor_kind();
+        if !force && (self.cursor_shown == Some(kind) || self.app.ui.cursor.is_none()) {
+            return;
+        }
+        self.cursor_shown = Some(kind);
+        let dpi = (self.scale.0 * 96.0).round() as u32;
+        self.cursors.show(kind, dpi);
     }
 
     fn on_size(&mut self) {
@@ -1220,6 +1242,14 @@ fn close_window(hwnd: HWND) {
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // The client area's cursor depends on the tool and the place (spec 05 §7.10); the
+    // borders keep the system's sizing cursors.
+    if msg == WM_SETCURSOR
+        && (lparam.0 & 0xffff) as u32 == HTCLIENT
+        && with_shell(|s| s.show_cursor(true)).is_some()
+    {
+        return LRESULT(1);
+    }
     let mut effect = None;
     let handled = match msg {
         WM_PAINT => {

@@ -335,6 +335,80 @@ fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     assert!((size.width - t.width.round()).abs() < 1e-9 && (size.height - t.height.round()).abs() < 1e-9);
 }
 
+/// Spec 05 §7.10: the cursor shows what a press would do.
+#[test]
+fn cursor_follows_the_tool_and_the_pointer() {
+    use crate::ui::tools::cursor::CursorKind::*;
+    let mut w = Win::new("cursor");
+    w.open(400, 200);
+    w.command(json!({"type": "set_zoom", "value": 1}));
+    let hover = |w: &mut Win, p: Point| {
+        w.app.input(Input::MouseMove { pos: p, mods: none() });
+        w.app.cursor_kind()
+    };
+    let canvas = |w: &Win, x: f64, y: f64| w.screen(Point::new(x, y));
+    let hover_at = |w: &mut Win, x: f64, y: f64| {
+        let p = canvas(w, x, y);
+        hover(w, p)
+    };
+
+    // Hand tool (the default): open hand over the canvas, closed while dragging.
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Hand);
+    w.down(mid, none());
+    assert_eq!(w.app.cursor_kind(), Grabbing);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Left,
+    });
+    assert_eq!(w.app.cursor_kind(), Hand);
+    // The toolbar and the panel keep the arrow.
+    assert_eq!(hover(&mut w, Point::new(20.0, 400.0)), Arrow);
+
+    // Move tool: inside, handles and outside.
+    w.key(Key::Char('V'), none());
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Move);
+    assert_eq!(hover_at(&mut w, 400.0, 100.0), SizeWe);
+    assert_eq!(hover_at(&mut w, 200.0, 0.0), SizeNs);
+    assert_eq!(hover_at(&mut w, 400.0, 200.0), SizeNwse);
+    assert_eq!(hover_at(&mut w, 0.0, 200.0), SizeNesw);
+    assert_eq!(hover_at(&mut w, 500.0, 100.0), Rotate);
+    // Space turns any tool into the hand until released.
+    w.key(Key::Space, none());
+    assert_eq!(w.app.cursor_kind(), Hand);
+    w.app.input(Input::KeyUp { key: Key::Space });
+    assert_eq!(w.app.cursor_kind(), Rotate);
+    // A rotation keeps its cursor wherever the pointer goes.
+    w.down(canvas(&w, 500.0, 100.0), none());
+    assert_eq!(hover(&mut w, mid), Rotate);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Left,
+    });
+    // The middle button pans with any tool.
+    w.app.input(Input::MouseDown {
+        pos: mid,
+        button: MouseButton::Middle,
+        mods: none(),
+    });
+    assert_eq!(w.app.cursor_kind(), Grabbing);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Middle,
+    });
+
+    // Crop tool: the untouched frame covers the canvas, so outside draws a new one.
+    w.key(Key::Char('C'), none());
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Move);
+    assert_eq!(hover_at(&mut w, 0.0, 0.0), SizeNwse);
+    assert_eq!(hover_at(&mut w, 450.0, 100.0), Cross);
+    // Straighten tool: a crosshair.
+    w.key(Key::Char('S'), none());
+    assert_eq!(hover(&mut w, mid), Cross);
+}
+
 #[test]
 fn handles_are_grabbed_by_screen_distance() {
     let mut w = Win::new("crop-grab");

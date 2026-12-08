@@ -4,6 +4,7 @@
 //! spec 05 §7.5 that belong to the toolbar and the tools.
 
 pub mod crop;
+pub mod cursor;
 pub mod move_tool;
 pub mod straighten;
 

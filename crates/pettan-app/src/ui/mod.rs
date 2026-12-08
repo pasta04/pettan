@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod canvas;
+pub mod cursor_image;
 pub mod input;
 pub mod menu;
 pub mod overlay;
