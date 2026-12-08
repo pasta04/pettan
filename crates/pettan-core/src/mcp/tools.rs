@@ -326,7 +326,7 @@ fn definition(name: &str) -> (&'static str, Value) {
             ),
         ),
         "export" => (
-            "現在の編集結果を画像ファイルに書き出す。形式は拡張子(jpg / png / tif)から決まる。既存ファイルは overwrite: true のときだけ上書きする。",
+            "現在の編集結果を画像ファイルに書き出す。形式は拡張子(jpg / png / tif)から決まる。既存ファイルは overwrite: true のときだけ上書きする。書き出し先のフォルダーは作らないので、既にあるフォルダーを指定する。",
             object(
                 vec![
                     doc(),

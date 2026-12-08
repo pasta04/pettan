@@ -627,11 +627,78 @@ fn export_rules_and_no_overwrite() {
         t.err(json!({"type": "export", "path": p, "overwrite": true, "background": "white"})),
         ErrorCode::InvalidArgument
     );
-    let nodir = dir.join("no-such-dir").join("a.png");
+}
+
+/// Issue #13: a missing folder is named in the error, is not created, and the temporary file's
+/// name never reaches the user.
+#[test]
+fn export_to_missing_folder_names_the_folder() {
+    let (mut t, dir, _) = opened("export-nodir", 10, 10);
+    let missing = dir.join("no-such-dir");
+    let target = missing.join("a.png");
+    let e = t
+        .run(json!({"type": "export", "path": target.to_str().unwrap()}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Io, "{e}");
     assert_eq!(
-        t.err(json!({"type": "export", "path": nodir.to_str().unwrap()})),
-        ErrorCode::NotFound
+        e.message,
+        format!(
+            "書き出し先のフォルダーがありません: {}。フォルダーを作るか、パスを確かめてください",
+            missing.display()
+        )
     );
+    assert!(!missing.exists(), "folders are never created");
+    // Same with overwrite: true (the check comes before anything is written).
+    let e = t
+        .run(json!({"type": "export", "path": target.to_str().unwrap(), "overwrite": true}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Io);
+    // A file where the folder should be.
+    let file = dir.join("plain-file");
+    std::fs::write(&file, b"x").unwrap();
+    let e = t
+        .run(json!({"type": "export", "path": file.join("a.png").to_str().unwrap()}))
+        .unwrap_err();
+    assert_eq!(e.code, ErrorCode::Io);
+    assert!(e.message.contains(&file.display().to_string()), "{e}");
+    assert!(!e.message.contains("pettan-tmp"), "{e}");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.contains("pettan-tmp")), "{names:?}");
+}
+
+/// Codec errors on the temporary file name the user's target instead (spec 02 §7 step 4).
+#[test]
+fn export_errors_name_the_target_not_the_temporary_file() {
+    let dir = tmpdir("export-target-name");
+    let target = dir.join("a.png");
+    let tmp = dir.join(".a.png.pettan-tmp");
+    let e = for_target(
+        Error::io(format!(
+            "ファイルを作成できません: {}: アクセスが拒否されました。",
+            tmp.display()
+        )),
+        &tmp,
+        &target,
+    );
+    assert_eq!(e.code, ErrorCode::Io);
+    assert_eq!(
+        e.message,
+        format!(
+            "ファイルを作成できません: {}: アクセスが拒否されました。",
+            target.display()
+        )
+    );
+    // A missing file while writing is an I/O failure, not a missing document.
+    let e = for_target(
+        io_error(&tmp, &std::io::Error::from(std::io::ErrorKind::NotFound)),
+        &tmp,
+        &target,
+    );
+    assert_eq!(e.code, ErrorCode::Io);
+    assert!(e.message.contains(&target.display().to_string()) && !e.message.contains("pettan-tmp"));
 }
 
 #[test]

@@ -629,7 +629,7 @@ pub struct Error { pub code: ErrorCode, pub message: String }
 pub enum ErrorCode {
     NotFound,            // ドキュメント、レイヤー、ファイルが無い
     InvalidArgument,
-    Io,                  // 読み書きの失敗
+    Io,                  // 読み書きの失敗(書き出し先のフォルダーが無いときも)
     UnsupportedFormat,   // 開けない形式、大きすぎる画像
     CodecMissing,        // WIC 拡張機能が必要(メッセージに名前と入手先)
     UnsavedChanges,

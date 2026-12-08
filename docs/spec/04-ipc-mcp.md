@@ -249,7 +249,7 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 | `get_document_info` | ドキュメントの大きさ、DPI、レイヤー、調整値、検出結果を返す。 |
 | `activate_document` | 指定したドキュメントのタブを前面に出す。 |
 | `close_document` | ドキュメントを閉じる。未保存の変更がある場合は discard: true が必要。 |
-| `export` | 現在の編集結果を画像ファイルに書き出す。形式は拡張子(jpg / png / tif)から決まる。既存ファイルは overwrite: true のときだけ上書きする。 |
+| `export` | 現在の編集結果を画像ファイルに書き出す。形式は拡張子(jpg / png / tif)から決まる。既存ファイルは overwrite: true のときだけ上書きする。書き出し先のフォルダーは作らないので、既にあるフォルダーを指定する。 |
 | `get_preview` | 現在の編集結果を縮小した画像で返す。overlay: "grid" で座標の目盛りを、"regions" で直近の検出結果の枠と番号を重ねる。region でキャンバスの一部を拡大できる。応答の scale はプレビュー 1px がキャンバス何 px に当たるか。 |
 | `detect_regions` | スキャン画像の中の原稿(写真や書類)を検出し、傾きを含む矩形の一覧を返す。画像は変更しない。結果は get_preview(overlay: "regions") で確認できる。 |
 | `extract_regions` | 回転矩形ごとに、傾きを補正して切り抜いた新しいドキュメントを作る。元のドキュメントは変更しない。regions も indices も省略すると、直近の detect_regions の全領域を使う。 |
