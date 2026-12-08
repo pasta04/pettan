@@ -412,6 +412,34 @@ fn tabs_close_activate_switch() {
     );
 }
 
+#[test]
+fn move_document_reorders_tabs() {
+    let dir = tmpdir("move");
+    let mut t = T::new();
+    let a = t.open(&write_image(&dir, "a.png", 4, 4));
+    let b = t.open(&write_image(&dir, "b.png", 4, 4));
+    let c = t.open(&write_image(&dir, "c.png", 4, 4));
+    let order = |t: &T| t.s.docs.iter().map(|d| d.id).collect::<Vec<_>>();
+    assert_eq!(
+        t.ok(json!({"type": "move_document", "document_id": c, "index": 0})),
+        json!({"index": 0})
+    );
+    assert_eq!(order(&t), vec![c, a, b]);
+    // Clamped; the active tab is the default target and stays active.
+    t.ok(json!({"type": "move_document", "index": 99}));
+    assert_eq!(order(&t), vec![a, b, c]);
+    t.ok(json!({"type": "move_document", "document_id": a, "index": -5}));
+    assert_eq!(order(&t), vec![a, b, c]);
+    t.ok(json!({"type": "move_document", "document_id": a, "index": 1}));
+    assert_eq!(order(&t), vec![b, a, c]);
+    assert_eq!(t.s.active, Some(c));
+    assert!(!t.s.doc(a).unwrap().dirty(), "tab order is not an edit");
+    assert_eq!(
+        t.err(json!({"type": "move_document", "document_id": 77, "index": 0})),
+        ErrorCode::NotFound
+    );
+}
+
 fn inject_detection(t: &mut T, id: DocId, rects: &[RotRect]) {
     let frame = t.s.doc(id).unwrap().state.frame;
     let regions = rects

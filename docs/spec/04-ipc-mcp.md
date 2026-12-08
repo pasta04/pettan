@@ -268,7 +268,7 @@ get_preview の画像は縮小されています。応答の scale を掛ける�
 | `undo` | 直前の編集を取り消す。 |
 | `redo` | 取り消した編集をやり直す。 |
 
-公開しないコマンド: `export_quick`、`nudge_*`、`auto_straighten`、`auto_extract`、`switch_tab`、表示コマンド
+公開しないコマンド: `export_quick`、`nudge_*`、`auto_straighten`、`auto_extract`、`switch_tab`、`move_document`、表示コマンド
 (Stream Deck と GUI 用。MCP からは個別のツールの組み合わせで同じことができる)。
 
 ### 4.1 `inputSchema`

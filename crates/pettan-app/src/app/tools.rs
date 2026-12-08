@@ -96,6 +96,7 @@ impl App {
             crop: self.crop_frame().map(|(_, _, rect)| CropModel { rect, rotating }),
             line,
             regions,
+            move_handles: self.move_handles(),
         }
     }
 
@@ -144,7 +145,7 @@ impl App {
     }
 
     /// One click (spec 05 §7.3). The operations are disabled without a document.
-    fn press_button(&mut self, b: ToolButton) {
+    pub(super) fn press_button(&mut self, b: ToolButton) {
         if !b.is_tool() && self.session.active.is_none() {
             return;
         }

@@ -145,6 +145,11 @@ pub enum Command {
         #[serde(default)]
         discard: bool,
     },
+    /// Moves a tab to `index` (0-based from the left, clamped). GUI tab dragging.
+    MoveDocument {
+        document_id: Option<DocId>,
+        index: i64,
+    },
     Export {
         document_id: Option<DocId>,
         path: String,
@@ -412,6 +417,7 @@ impl Command {
         match self {
             GetDocumentInfo { document_id }
             | CloseDocument { document_id, .. }
+            | MoveDocument { document_id, .. }
             | Export { document_id, .. }
             | ExportQuick { document_id, .. }
             | GetPreview { document_id, .. }

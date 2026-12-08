@@ -10,9 +10,12 @@
 /// - `ole32`, `oleaut32`: COM on the workers (in parallel with the UI thread) and after the
 ///   first frame (step 7); `oleaut32` also holds the error info `windows::core::Error` reads.
 /// - `shell32`: drag and drop after the first frame, dialogs.
+/// - `comctl32`: only `TaskDialogIndirect`, when closing with unsaved changes (spec 05 §7.6).
+///   Loaded on that call, it is version 6 through the manifest's dependency.
 ///
 /// Only functions are imported from these (no data), which delay loading requires.
-const DELAY_LOAD: [&str; 6] = [
+const DELAY_LOAD: [&str; 7] = [
+    "comctl32.dll",
     "d2d1.dll",
     "dwrite.dll",
     "dwmapi.dll",

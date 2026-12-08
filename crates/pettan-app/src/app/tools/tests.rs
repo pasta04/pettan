@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::jobs::{JobDone, JobRunner, JobTask};
-use crate::ui::input::{Input, Key};
+use crate::ui::input::{Input, Key, Modifiers};
 use crate::ui::tools::crop::Handle;
 use crate::ui::{paint_frame, Color, Painter, Scale, TextStyle};
 use pettan_core::codec::{Codec, EncodeBuffer, EncodeOptions, EncodePixel, FileFormat, ImageCrateCodec};
@@ -88,7 +88,10 @@ impl Win {
 
     fn drag(&mut self, from: Point, to: Point, mods: Modifiers) {
         self.down(from, mods);
-        self.app.input(Input::MouseMove { pos: to });
+        self.app.input(Input::MouseMove {
+            pos: to,
+            mods: Modifiers::default(),
+        });
         self.app.input(Input::MouseUp {
             pos: to,
             button: MouseButton::Left,
@@ -157,6 +160,7 @@ fn toolbar_buttons_select_tools_and_run_operations() {
     // Hover shows the tooltip of the button under the pointer.
     w.app.input(Input::MouseMove {
         pos: at(ToolButton::AutoExtract),
+        mods: Modifiers::default(),
     });
     let m = w.app.frame_model();
     assert_eq!(m.tools.toolbar.hover, Some(ToolButton::AutoExtract));
@@ -294,7 +298,10 @@ fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     let from = w.screen(Point::new(c.x + 200.0, c.y));
     let to = w.screen(Point::new(c.x + 200.0, c.y + 7.0));
     w.down(from, shift());
-    w.app.input(Input::MouseMove { pos: to });
+    w.app.input(Input::MouseMove {
+        pos: to,
+        mods: Modifiers::default(),
+    });
     assert!(w.app.frame_model().tools.crop.unwrap().rotating);
     w.app.input(Input::MouseUp {
         pos: to,
@@ -309,6 +316,7 @@ fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     w.down(w.screen(c), none());
     w.app.input(Input::MouseMove {
         pos: w.screen(Point::new(c.x + 30.0, c.y)),
+        mods: Modifiers::default(),
     });
     w.app.input(Input::CaptureLost);
     assert_eq!(w.crop_rect(), t);
@@ -355,7 +363,10 @@ fn straighten_line_rotates_by_its_deviation() {
     let t = 2f64.to_radians();
     let b = Point::new(300.0 + 400.0 * t.cos(), 300.0 + 400.0 * t.sin());
     w.down(a, none());
-    w.app.input(Input::MouseMove { pos: b });
+    w.app.input(Input::MouseMove {
+        pos: b,
+        mods: Modifiers::default(),
+    });
     assert_eq!(w.app.frame_model().tools.line, Some((a, b)));
     w.app.input(Input::MouseUp {
         pos: b,
@@ -471,7 +482,10 @@ fn frame_paints_toolbar_crop_shade_and_tooltip() {
         .rect_of(ToolButton::RotateLeft)
         .unwrap()
         .center();
-    w.app.input(Input::MouseMove { pos });
+    w.app.input(Input::MouseMove {
+        pos,
+        mods: Modifiers::default(),
+    });
     let mut rec = Rec::default();
     paint_frame(&mut rec, &w.app.layout(), Scale(1.0), &w.app.frame_model());
     assert_eq!(rec.clips, 0);

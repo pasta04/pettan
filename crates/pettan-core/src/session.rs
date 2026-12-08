@@ -333,6 +333,15 @@ impl Session {
                 }
                 json!({})
             }
+            Command::MoveDocument { index, .. } => {
+                // Tab order only: not recorded, the documents themselves do not change.
+                let id = self.resolve(target)?;
+                let i = self.index_of(id)?;
+                let to = index.clamp(0, self.docs.len() as i64 - 1) as usize;
+                let doc = self.docs.remove(i);
+                self.docs.insert(to, doc);
+                json!({"index": to})
+            }
             Command::ExtractRegions {
                 regions,
                 indices,

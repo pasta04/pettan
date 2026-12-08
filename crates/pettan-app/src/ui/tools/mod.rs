@@ -1,9 +1,10 @@
 //! Canvas tools (spec 05 §8) and what they draw over the canvas. Pure.
 //!
-//! The move tool (§8.1) comes with T5-3; this module holds crop (§8.2), straighten (§8.3),
-//! the detection overlay (§7.9) and the keys of spec 05 §7.5 that belong to them.
+//! Move (§8.1), crop (§8.2), straighten (§8.3), the detection overlay (§7.9) and the keys of
+//! spec 05 §7.5 that belong to the toolbar and the tools.
 
 pub mod crop;
+pub mod move_tool;
 pub mod straighten;
 
 use super::input::{Key, Modifiers};
@@ -24,6 +25,8 @@ pub struct ToolsModel {
     pub line: Option<(Point, Point)>,
     /// Detected regions to outline (spec 05 §7.9).
     pub regions: Vec<Region>,
+    /// Handles of the selected image layer for the move tool, in window pixels (spec 05 §8.1).
+    pub move_handles: Option<[Point; 8]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +83,9 @@ pub fn paint_overlays(p: &mut dyn Painter, cv: &CanvasView, m: &ToolsModel, scal
     }
     if let Some((a, b)) = m.line {
         straighten::paint_line(p, a, b, scale);
+    }
+    if let Some(h) = &m.move_handles {
+        move_tool::paint(p, h, scale);
     }
     p.pop_clip();
 }

@@ -61,6 +61,7 @@ impl App {
         match ev {
             JobEvent::Preview { id, image } => self.preview_ready(id, image),
             JobEvent::Done(done) => self.finish(done),
+            JobEvent::Image(done) => self.finish_image(done),
         }
     }
 

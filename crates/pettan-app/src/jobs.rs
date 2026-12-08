@@ -3,6 +3,7 @@
 //! UI thread are injected.
 
 use pettan_core::codec::Codec;
+use pettan_core::image::Image;
 use pettan_core::session::{Job, JobOutput};
 use pettan_core::Result;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,21 @@ pub struct JobTask {
 pub struct JobDone {
     pub id: u64,
     pub result: Result<JobOutput>,
+}
+
+/// Work of the app itself that makes an image on a worker: rendering for the clipboard,
+/// decoding a pasted bitmap with its mips (spec 05 §7.6). Not a session job.
+pub type ImageWork = Box<dyn FnOnce(&AtomicBool) -> Result<Arc<Image>> + Send>;
+
+pub struct ImageTask {
+    pub id: u64,
+    pub work: ImageWork,
+    pub cancel: Arc<AtomicBool>,
+}
+
+pub struct ImageDone {
+    pub id: u64,
+    pub result: Result<Arc<Image>>,
 }
 
 /// A reduced decode of the file an `open_image` job is reading, shown until the full decode
@@ -82,6 +98,8 @@ pub enum JobEvent {
         image: PreviewImage,
     },
     Done(JobDone),
+    /// An [`ImageTask`] finished.
+    Image(ImageDone),
 }
 
 /// Where `App::dispatch` sends jobs. The real one is [`WorkerPool`]; tests run jobs inline.
@@ -92,6 +110,11 @@ pub trait JobRunner {
     fn submit_preview(&mut self, task: PreviewTask) {
         let _ = task;
     }
+    /// Clipboard work. Runners in tests that never copy or paste may leave it out: the task
+    /// is then dropped and never answered.
+    fn submit_image(&mut self, task: ImageTask) {
+        drop(task);
+    }
 }
 
 pub type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -99,6 +122,7 @@ pub type Hook = Arc<dyn Fn() + Send + Sync>;
 enum Work {
     Job(JobTask),
     Preview(PreviewTask),
+    Image(ImageTask),
 }
 
 /// A fixed number of dedicated threads (2 in the app, spec 05 §3), started on the first job
@@ -130,6 +154,10 @@ fn run_work(work: Work, codec: &dyn Codec, previews: &dyn PreviewDecoder) -> Opt
                 .decode_preview(&task.path, task.fit)
                 .filter(PreviewImage::is_valid)
                 .map(|image| JobEvent::Preview { id: task.id, image })
+        }
+        Work::Image(task) => {
+            let result = (task.work)(&task.cancel);
+            Some(JobEvent::Image(ImageDone { id: task.id, result }))
         }
     }
 }
@@ -209,6 +237,10 @@ impl JobRunner for WorkerPool {
     fn submit_preview(&mut self, task: PreviewTask) {
         let _ = self.start().send(Work::Preview(task));
     }
+
+    fn submit_image(&mut self, task: ImageTask) {
+        let _ = self.start().send(Work::Image(task));
+    }
 }
 
 #[cfg(test)]
@@ -225,6 +257,7 @@ mod tests {
         match e {
             JobEvent::Done(d) => d,
             JobEvent::Preview { id, .. } => panic!("unexpected preview for job {id}"),
+            JobEvent::Image(d) => panic!("unexpected image task {}", d.id),
         }
     }
 
@@ -325,6 +358,7 @@ mod tests {
                 assert_eq!((image.width, image.full_width), (2, 4));
             }
             JobEvent::Done(d) => panic!("unexpected result of job {}", d.id),
+            JobEvent::Image(d) => panic!("unexpected image task {}", d.id),
         }
         assert_eq!(fake.0.load(Ordering::SeqCst), 2);
     }
