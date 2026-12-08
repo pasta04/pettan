@@ -62,6 +62,7 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::Photo => "photo",
         ItemKind::Text => "text",
         ItemKind::White => "white",
+        ItemKind::Card => "card",
     }
 }
 

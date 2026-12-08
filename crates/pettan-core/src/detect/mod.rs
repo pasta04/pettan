@@ -572,6 +572,95 @@ struct EdgeFit {
     inliers: Vec<Point>,
 }
 
+/// Gradients below this (per 0.5 px sample) end a run of the profile (spec 03 §2 step 6.3).
+const RUN_EPS: f32 = 0.002;
+/// Minimum level change of a step: the lower bound of the step 2 threshold.
+const MIN_STEP: f32 = 0.03;
+/// A band outside the paper is a shadow only if it is at least this much darker than the background…
+const SHADOW_DEPTH: f32 = 0.1;
+/// …and the step that closes it is at most this far inside (canvas px, ≈ 0.5 mm at 300 dpi).
+const SHADOW_WIDTH: f64 = 6.0;
+
+/// A monotone run of the smoothed profile: gradients `g[a..=b]` of one sign.
+#[derive(Debug, Clone, Copy)]
+struct Step {
+    /// Level before and after the run.
+    start: f32,
+    end: f32,
+    /// Index into `g` of the position chosen within the run.
+    peak: usize,
+    /// |g| at `peak`.
+    slope: f32,
+}
+
+/// Index into `g` of the paper's edge on a profile read from outside to inside
+/// (spec 03 §2 step 6.3). `sm` is the smoothed profile (`g[j] = sm[j + 1] − sm[j]`) and `bg` the
+/// background luminance from step 1. None when the profile is flat.
+fn pick_edge(sm: &[f32], g: &[f32], bg: f32) -> Option<usize> {
+    let mut steps = Vec::new();
+    let mut j = 0;
+    while j < g.len() {
+        if g[j].abs() < RUN_EPS {
+            j += 1;
+            continue;
+        }
+        let (a, rising) = (j, g[j] > 0.0);
+        while j < g.len() && g[j].abs() >= RUN_EPS && (g[j] > 0.0) == rising {
+            j += 1;
+        }
+        let b = j - 1;
+        let (start, end) = (sm[a], sm[b + 1]);
+        if (end - start).abs() < MIN_STEP {
+            continue;
+        }
+        // Within one run, the innermost local peak of at least half its strongest: a drop shadow
+        // that runs straight into a darker paper is one run, and the paper's edge is the inner peak.
+        let m = g[a..=b].iter().fold(0f32, |acc, v| acc.max(v.abs()));
+        let is_peak = |k: usize| {
+            let v = g[k].abs();
+            v >= 0.5 * m && (k == a || g[k - 1].abs() <= v) && (k == b || g[k + 1].abs() <= v)
+        };
+        let peak = (a..=b)
+            .rev()
+            .find(|&k| is_peak(k))
+            .expect("the maximum itself qualifies");
+        steps.push(Step {
+            start,
+            end,
+            peak,
+            slope: g[peak].abs(),
+        });
+    }
+    // The outermost step that leads away from the background level. Steps that return towards it
+    // (the far side of a neighbouring document) are not this document's edge.
+    let Some(i) = steps
+        .iter()
+        .position(|s| (s.end - bg).abs() > (s.start - bg).abs())
+    else {
+        // No clear step (white paper on a white lid): the strongest gradient of either sign.
+        return g
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.abs() > 0.0)
+            .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+            .map(|(k, _)| k);
+    };
+    let s1 = steps[i];
+    // A drop shadow: a narrow band clearly darker than the background, closed by a step at least
+    // half as steep (the paper's edge is sharper than the shadow's soft outer side). Anything
+    // else, such as a light margin before a dark printed frame, is the paper itself.
+    if let Some(s2) = steps.get(i + 1) {
+        let shadow = s1.end < s1.start
+            && bg - s1.end >= SHADOW_DEPTH
+            && 0.5 * (s2.peak - s1.peak) as f64 <= SHADOW_WIDTH
+            && s2.slope >= 0.5 * s1.slope;
+        if shadow {
+            return Some(s2.peak);
+        }
+    }
+    Some(s1.peak)
+}
+
 /// Edge points along one side (spec 03 §2 step 6.1–6.3).
 fn edge_points(
     sampler: &CanvasSampler,
@@ -580,7 +669,7 @@ fn edge_points(
     outward: Point,
     len: f64,
     reach: f64,
-    light: bool,
+    bg: f32,
 ) -> (usize, Vec<Point>) {
     let n = ((len / 8.0).round() as usize).clamp(16, 96);
     let steps = (2.0 * reach / 0.5).round() as usize;
@@ -602,35 +691,8 @@ fn edge_points(
         }
         let sm: Vec<f32> = vals.windows(3).map(|w| (w[0] + w[1] + w[2]) / 3.0).collect();
         let g: Vec<f32> = sm.windows(2).map(|w| w[1] - w[0]).collect();
-        // Light lid: brightness drops going inward; dark lid: it rises.
-        let consistent = |v: f32| if light { v < 0.0 } else { v > 0.0 };
-        let pick = |filter: bool| {
-            g.iter()
-                .enumerate()
-                .filter(|(_, v)| !filter || consistent(**v))
-                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
-                .map(|(k, v)| (k, v.abs()))
-        };
-        let k = match pick(true) {
-            Some((_, m)) if m >= 0.02 => {
-                // The innermost consistent local peak of at least half the strongest one: a drop
-                // shadow outside the paper also darkens going inward, and is often the strongest step.
-                let strong = |j: usize| {
-                    let v = g[j];
-                    consistent(v)
-                        && v.abs() >= 0.5 * m
-                        && (j == 0 || g[j - 1].abs() <= v.abs())
-                        && (j + 1 == g.len() || g[j + 1].abs() <= v.abs())
-                };
-                (0..g.len())
-                    .rev()
-                    .find(|&j| strong(j))
-                    .expect("the maximum itself qualifies")
-            }
-            _ => match pick(false) {
-                Some((k, _)) => k,
-                None => continue,
-            },
+        let Some(k) = pick_edge(&sm, &g, bg) else {
+            continue;
         };
         let delta = if k > 0 && k + 1 < g.len() {
             let (a, b, c) = (g[k - 1].abs() as f64, g[k].abs() as f64, g[k + 1].abs() as f64);
@@ -651,7 +713,7 @@ fn edge_points(
 }
 
 /// Refines a canvas-space rectangle on full-resolution pixels. Returns (rect, mean ρ).
-fn refine(sampler: &CanvasSampler, init: RotRect, scale: f64, light: bool, rng: &mut Rng) -> (RotRect, f64) {
+fn refine(sampler: &CanvasSampler, init: RotRect, scale: f64, bg: f32, rng: &mut Rng) -> (RotRect, f64) {
     let reach = 3.0 / scale + 4.0;
     let (s, c) = crate::geom::sin_cos_deg(init.angle);
     let (u, v) = (Point::new(c, s), Point::new(-s, c));
@@ -666,7 +728,7 @@ fn refine(sampler: &CanvasSampler, init: RotRect, scale: f64, light: bool, rng: 
     ];
     let mut fits = Vec::new();
     for (mid, dir, out, len, horizontal) in sides {
-        let (n, pts) = edge_points(sampler, mid, dir, out, len, reach, light);
+        let (n, pts) = edge_points(sampler, mid, dir, out, len, reach, bg);
         let fit = robust_line(&pts, rng).map(|(d, inl)| {
             let mut a = d.y.atan2(d.x).to_degrees();
             if !horizontal {
@@ -802,7 +864,7 @@ pub fn find_regions(state: &DocState, opts: &DetectOptions, cancel: &AtomicBool)
             height: wr.height / s,
             angle: wr.angle,
         };
-        let (rect, edge) = refine(&sampler, init, s, bg.light, &mut rng);
+        let (rect, edge) = refine(&sampler, init, s, luma(bg.rgb[0], bg.rgb[1], bg.rgb[2]), &mut rng);
         let mut conf = (0.5 * edge + 0.5 * ((fill - 0.5) / 0.4).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let outside = rect
             .corners()
