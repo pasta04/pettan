@@ -45,21 +45,24 @@ function Format-Row([string] $label, $results) {
     $shown = Get-Median ($results | ForEach-Object { $_.window_shown_ms })
     $frame = Get-Median ($results | ForEach-Object { $_.first_frame_ms })
     $image = Get-Median ($results | ForEach-Object { $_.first_image_ms })
-    return "| $label | $main | $inst | $shown | $frame | $image |"
+    $full = Get-Median ($results | ForEach-Object { $_.full_image_ms })
+    return "| $label | $main | $inst | $shown | $frame | $image | $full |"
 }
 
 $empty = Invoke-Bench @()
 $lines = @(
     "## 起動時間(中央値、各 $runs 回、ミリ秒)",
     "",
-    "| 条件 | main_ms | instance_ms | window_shown_ms | first_frame_ms | first_image_ms |",
-    "|------|--------:|------------:|----------------:|---------------:|---------------:|",
+    "| 条件 | main_ms | instance_ms | window_shown_ms | first_frame_ms | first_image_ms | full_image_ms |",
+    "|------|--------:|------------:|----------------:|---------------:|---------------:|--------------:|",
     (Format-Row "ファイルなし" $empty)
 )
 if (Test-Path $photo) {
     $withPhoto = Invoke-Bench @($photo)
     $lines += Format-Row "photo_24mp.jpg" $withPhoto
 }
+$lines += ""
+$lines += "first_image_ms は画像の内容(縮小デコードの仮の画像)を最初に描いた時点、full_image_ms はフル解像度の表示が終わった時点(spec 05 §12)。"
 $lines += ""
 if (-not (Test-Path $photo)) {
     $lines += "target/assets/photo_24mp.jpg が無いため、画像ありの計測は省略しました。"

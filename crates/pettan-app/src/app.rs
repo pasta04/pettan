@@ -3,7 +3,7 @@
 //! OS-independent: jobs go to a [`JobRunner`] and the UI is told what to redraw through
 //! flags, so the whole dispatch logic is unit-tested on Linux.
 
-use crate::jobs::{JobDone, JobRunner, JobTask};
+use crate::jobs::{JobDone, JobRunner, JobTask, PreviewTask};
 use crate::renderer::{NoRenderer, RenderRunner};
 use crate::ui::{Scale, Toast};
 use crate::view::{self, AppView, ViewState};
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod input;
+mod preview;
 mod render;
 mod tools;
 
@@ -87,6 +88,8 @@ pub struct App {
     redraw: bool,
     renderer: Box<dyn RenderRunner>,
     render: RenderState,
+    /// The preview of a file being opened (spec 05 §9.4).
+    preview: Option<preview::ShownPreview>,
     /// Pointer, hover and drag state of the window (spec 05 §7).
     pub ui: UiState,
 }
@@ -114,6 +117,7 @@ impl App {
             redraw: false,
             renderer: Box::new(NoRenderer),
             render: RenderState::default(),
+            preview: None,
             ui: UiState::default(),
         }
     }
@@ -130,6 +134,12 @@ impl App {
             origin,
             reply,
         } = req;
+        if origin == Origin::Ui {
+            if let Err(e) = self.check_not_hidden(&command) {
+                self.respond(origin, reply, Err(e));
+                return;
+            }
+        }
         if command.is_view() {
             let r = self.apply_view(command);
             self.respond(origin, reply, r);
@@ -145,6 +155,16 @@ impl App {
                     let id = self.next_job;
                     self.next_job += 1;
                     let cancel = Arc::new(AtomicBool::new(false));
+                    // Queued first, so a free worker starts the quick reduced decode while
+                    // another runs the full one (spec 05 §9.4).
+                    if let (Some(path), Some(fit)) = (job.open_path(), self.preview_fit()) {
+                        self.runner.submit_preview(PreviewTask {
+                            id,
+                            path: path.to_path_buf(),
+                            fit,
+                            cancel: Arc::clone(&cancel),
+                        });
+                    }
                     self.jobs.insert(
                         id,
                         RunningJob {
@@ -166,10 +186,15 @@ impl App {
                 Command::CloseDocument { document_id, .. } => self.session.resolve(*document_id).ok(),
                 _ => None,
             };
+            let picks_tab = preview::picks_tab(&command);
             let r = self.session.apply(command, origin);
             if r.is_ok() {
                 if let Some(doc) = closing {
                     self.cancel_jobs_of(doc);
+                }
+                if picks_tab {
+                    // Even the hidden active document: the user asked to see it.
+                    self.preview = None;
                 }
             }
             self.respond(origin, reply, r);
@@ -191,6 +216,11 @@ impl App {
         if job.detect && r.is_ok() {
             self.view.show_regions = true;
         }
+        // `finish_job` makes an opened document active.
+        let opened = (job.opening.is_some() && r.is_ok())
+            .then_some(self.session.active)
+            .flatten();
+        self.end_preview(done.id, opened);
         self.respond(job.origin, job.reply, r);
         self.after_change();
     }
@@ -199,8 +229,17 @@ impl App {
     pub fn cancel_open(&mut self, job: u64) {
         if let Some(j) = self.jobs.get(&job).filter(|j| j.opening.is_some()) {
             j.cancel.store(true, Ordering::Relaxed);
+            // Its preview disappears with the loading tab; the document behind it returns.
+            self.prune_preview();
+            self.update_render();
             self.redraw = true;
         }
+    }
+
+    /// The box a preview should fill: the canvas viewport, once the window has one.
+    fn preview_fit(&self) -> Option<(u32, u32)> {
+        let (w, h) = (self.viewport.width.round(), self.viewport.height.round());
+        (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
     }
 
     fn cancel_jobs_of(&mut self, doc: DocId) {
@@ -245,6 +284,7 @@ impl App {
 
     /// Common tail of every change (spec 05 §4 `after_change`).
     fn after_change(&mut self) {
+        self.prune_preview();
         self.sync_views();
         self.update_render();
         // Control connections are notified by the UI thread after every message

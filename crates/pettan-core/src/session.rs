@@ -1160,6 +1160,15 @@ impl Job {
         }
     }
 
+    /// The file an `open_image` job decodes (absolute). The app uses it to show a reduced
+    /// preview before the job ends (spec 05 §9.4).
+    pub fn open_path(&self) -> Option<&Path> {
+        match &self.kind {
+            JobKind::Open { path } => Some(path),
+            _ => None,
+        }
+    }
+
     /// Runs on a worker thread.
     pub fn run(self, codec: &dyn Codec, cancel: &AtomicBool) -> Result<JobOutput> {
         let kind = match self.kind {

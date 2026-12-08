@@ -2,10 +2,11 @@
 //! (spec 05 §9). Runs on worker threads (COM MTA); one `IWICImagingFactory` per thread.
 //! Format decisions and pixel packing are in the OS-independent `crate::wic`.
 
+use crate::jobs::{PreviewDecoder, PreviewImage};
 use crate::wic::{
     carries_exif, codec_hint, codec_missing_message, decode_target, encode_layout, extension,
-    extension_list_contains, pack, sanitize_dpi, tiff_compression, Orientation, SourceKind, TiffCompression,
-    WicLayout,
+    extension_list_contains, pack, preview_request, sanitize_dpi, tiff_compression, Orientation, SourceKind,
+    TiffCompression, WicLayout,
 };
 use pettan_core::codec::{io_error, Codec, Decoded, EncodeBuffer, EncodeOptions, FileFormat};
 use pettan_core::image::{check_dimensions, Image, PixelFormat};
@@ -574,6 +575,96 @@ fn copy_exif(
             .SetMetadataByName(&HSTRING::from(ORIENTATION), &pv)?;
     }
     Ok(dec)
+}
+
+/// Bits per pixel of a WIC pixel format.
+fn bits_per_pixel(f: &IWICImagingFactory, g: GUID) -> Option<u32> {
+    // SAFETY: plain queries on a component-info object.
+    unsafe {
+        f.CreateComponentInfo(&g)
+            .and_then(|info| info.cast::<IWICPixelFormatInfo>())
+            .and_then(|info| info.GetBitsPerPixel())
+            .ok()
+            .filter(|&b| b > 0)
+    }
+}
+
+/// The reduced decode of spec 05 §9.4: `IWICBitmapSourceTransform` scales while decoding
+/// (JPEG: 1/2, 1/4, 1/8), so a 24 MP photo comes out at screen size in a fraction of the
+/// time of the full decode. Decoders without the interface, or that cannot reduce this
+/// image, give no preview; neither does anything that fails (the full decode reports it).
+fn decode_preview(path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
+    let f = factory().ok()?;
+    let decoder = open_decoder(&f, path).ok()?;
+    // SAFETY: COM calls on objects owned by this function; buffers are sized from the size
+    // and stride passed with them.
+    unsafe {
+        let frame = decoder.GetFrame(0).ok()?;
+        let transform: IWICBitmapSourceTransform = frame.cast().ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        let orientation = Orientation::from_exif(read_orientation(&frame));
+        let (mut pw, mut ph) = preview_request((w, h), orientation, fit)?;
+        transform.GetClosestSize(&mut pw, &mut ph).ok()?;
+        if pw == 0 || ph == 0 || pw >= w || ph >= h {
+            return None;
+        }
+        let mut format = frame.GetPixelFormat().ok()?;
+        transform.GetClosestPixelFormat(&mut format).ok()?;
+        let stride = (pw as usize * bits_per_pixel(&f, format)? as usize).div_ceil(32) * 4;
+        let mut scaled = vec![0u8; stride * ph as usize];
+        transform
+            .CopyPixels(
+                std::ptr::null(),
+                pw,
+                ph,
+                &format,
+                WICBitmapTransformRotate0,
+                stride as u32,
+                &mut scaled,
+            )
+            .ok()?;
+        let bitmap = f
+            .CreateBitmapFromMemory(pw, ph, &format, stride as u32, &scaled)
+            .ok()?;
+        // Straight to what the display uploads (spec 05 §6.1: premultiplied BGRA).
+        let conv = f.CreateFormatConverter().ok()?;
+        conv.Initialize(
+            &bitmap,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
+        // Oriented like the full decode (spec 05 §9.1 step 3), so it can stand in for it.
+        let source: IWICBitmapSource = if orientation.is_identity() {
+            conv.cast().ok()?
+        } else {
+            let rot = f.CreateBitmapFlipRotator().ok()?;
+            rot.Initialize(&conv, transform_options(orientation)).ok()?;
+            rot.cast().ok()?
+        };
+        let (mut ow, mut oh) = (0u32, 0u32);
+        source.GetSize(&mut ow, &mut oh).ok()?;
+        let mut pixels = vec![0u8; ow as usize * oh as usize * 4];
+        source.CopyPixels(std::ptr::null(), ow * 4, &mut pixels).ok()?;
+        let (full_width, full_height) = if orientation.swaps_axes() { (h, w) } else { (w, h) };
+        Some(PreviewImage {
+            width: ow,
+            height: oh,
+            pixels,
+            full_width,
+            full_height,
+        })
+    }
+}
+
+impl PreviewDecoder for WicCodec {
+    fn decode_preview(&self, path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
+        decode_preview(path, fit)
+    }
 }
 
 impl Codec for WicCodec {

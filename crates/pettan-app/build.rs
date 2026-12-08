@@ -3,9 +3,37 @@
 //! `cfg(windows)` here is the *host*: rc.exe is only available when building on Windows.
 //! The CI and release builds run on Windows; a Linux cross-check (clippy) skips this.
 
+/// DLLs that `pettan.exe` imports but does not call before `main` reaches the window
+/// (spec 05 §2.3, DESIGN §9). Without delay loading, the loader maps and initialises all of
+/// them before `main`; a second instance (spec 05 §2.2) never needs any of them.
+/// - `dwmapi`: step 3 (dark title bar); `d2d1`, `dwrite`: the first `WM_PAINT` (step 6).
+/// - `ole32`, `oleaut32`: COM on the workers (in parallel with the UI thread) and after the
+///   first frame (step 7); `oleaut32` also holds the error info `windows::core::Error` reads.
+/// - `shell32`: drag and drop after the first frame, dialogs.
+///
+/// Only functions are imported from these (no data), which delay loading requires.
+const DELAY_LOAD: [&str; 6] = [
+    "d2d1.dll",
+    "dwrite.dll",
+    "dwmapi.dll",
+    "ole32.dll",
+    "oleaut32.dll",
+    "shell32.dll",
+];
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=res/pettan.ico");
+    // The target's (not the host's) toolchain: these are MSVC linker options.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
+    if target_os == "windows" && target_env == "msvc" {
+        for dll in DELAY_LOAD {
+            println!("cargo:rustc-link-arg-bin=pettan=/DELAYLOAD:{dll}");
+        }
+        // The helper that loads a delayed DLL on its first call.
+        println!("cargo:rustc-link-arg-bin=pettan=delayimp.lib");
+    }
     #[cfg(windows)]
     {
         if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {

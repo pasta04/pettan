@@ -157,6 +157,32 @@ impl Orientation {
     }
 }
 
+/// Reduction factors of a scaled decode (`IWICBitmapSourceTransform`; WIC's JPEG decoder
+/// scales by 1/2, 1/4 and 1/8 while decoding), largest first (spec 05 §9.4).
+pub const PREVIEW_DENOMINATORS: [u32; 3] = [8, 4, 2];
+
+/// Images with fewer pixels get no preview: their full decode takes about as long as the
+/// preview would, and the second decode would only compete with it (spec 05 §9.4).
+pub const PREVIEW_MIN_PIXELS: u64 = 4_000_000;
+
+/// The size to ask a scaled decode for, in the file's stored orientation, or `None` when the
+/// image gets no preview (spec 05 §9.4). The preview is the smallest reduction that still
+/// has at least as many pixels as the new tab shows at its starting (fit) zoom, so that it
+/// looks the same as the full render until that arrives. `fit` is the canvas viewport.
+pub fn preview_request(stored: (u32, u32), orientation: Orientation, fit: (u32, u32)) -> Option<(u32, u32)> {
+    let (w, h) = stored;
+    if w == 0 || h == 0 || fit.0 == 0 || fit.1 == 0 || (w as u64 * h as u64) < PREVIEW_MIN_PIXELS {
+        return None;
+    }
+    let (ow, oh) = if orientation.swaps_axes() { (h, w) } else { (w, h) };
+    // The zoom of a new tab is at most this (spec 05 §5: fit, never above 100%).
+    let zoom = (fit.0 as f64 / ow as f64).min(fit.1 as f64 / oh as f64).min(1.0);
+    let d = PREVIEW_DENOMINATORS
+        .into_iter()
+        .find(|&d| d as f64 * zoom <= 1.0 + 1e-9)?;
+    Some((w.div_ceil(d), h.div_ceil(d)))
+}
+
 /// DPI from the file, or 96 when missing or absurd (spec 05 §9.1 step 5).
 pub fn sanitize_dpi(v: f64) -> f64 {
     if v.is_finite() && (1.0..=100_000.0).contains(&v) {
@@ -355,6 +381,34 @@ mod tests {
         assert_eq!(Orientation::from_exif(7).map(3, 1, w, h), (0, 0));
         assert!(Orientation::from_exif(0).is_identity());
         assert!(Orientation::from_exif(9).is_identity());
+    }
+
+    #[test]
+    fn preview_sizes() {
+        let up = Orientation::from_exif(1);
+        // 24 MP on a 1068×842 viewport: fit zoom ≈ 0.178, so 1/4 (1500×1000) is the smallest
+        // reduction that is still sharp; 1/8 (750 px wide) would be blurred.
+        assert_eq!(preview_request((6000, 4000), up, (1068, 842)), Some((1500, 1000)));
+        // A small screen allows 1/8; sizes round up like the decoder's.
+        assert_eq!(preview_request((6001, 4001), up, (700, 500)), Some((751, 501)));
+        // Portrait by EXIF: the oriented size decides the zoom, the stored size is returned.
+        let rotated = Orientation::from_exif(6);
+        assert_eq!(
+            preview_request((6000, 4000), rotated, (1068, 842)),
+            Some((1500, 1000))
+        );
+        assert_eq!(
+            preview_request((6000, 4000), rotated, (2000, 6000)),
+            Some((3000, 2000))
+        );
+        // Shown at more than 1/2: a preview would hardly be faster than the full decode.
+        assert_eq!(preview_request((6000, 4000), up, (3500, 3000)), None);
+        // Small images are decoded in full right away.
+        assert_eq!(preview_request((2000, 1500), up, (100, 100)), None);
+        assert_eq!(preview_request((6000, 4000), up, (0, 842)), None);
+        assert_eq!(preview_request((0, 4000), up, (100, 100)), None);
+        // Exactly 1/8 of the size is still sharp at zoom 1/8.
+        assert_eq!(preview_request((8000, 4000), up, (1000, 1000)), Some((1000, 500)));
     }
 
     #[test]
