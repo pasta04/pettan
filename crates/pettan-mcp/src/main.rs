@@ -1,10 +1,22 @@
-//! stdio <-> named pipe bridge (spec 04 §2). Filled in by task T4-4.
+//! stdio <-> named pipe bridge (spec 04 §2).
+//!
+//! The naming rule and line relay are OS-independent and tested on Linux; the Win32 part is in `win`.
+
+#![cfg_attr(not(windows), allow(dead_code))]
+
+mod name;
+mod relay;
+#[cfg(windows)]
+mod win;
 
 fn main() {
-    if cfg!(windows) {
-        eprintln!("pettan-mcp: not implemented yet");
-    } else {
-        eprintln!("pettan-mcp: Windows only");
+    #[cfg(windows)]
+    {
+        std::process::exit(win::run());
     }
-    std::process::exit(1);
+    #[cfg(not(windows))]
+    {
+        eprintln!("pettan-mcp: Windows 専用です");
+        std::process::exit(1);
+    }
 }
