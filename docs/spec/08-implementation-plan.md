@@ -57,7 +57,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
 - [ ] **T4-1 ウィンドウ、描画基盤、起動計測**(05 §2、§3、§6.2、§7.1、§12 の `--bench-startup`)
   - 起動手順、メッセージループ、D2D / DWrite の初期化、テーマ、空の UI の枠(バーとパネルの矩形だけ)、DPI 対応、単一インスタンスのミューテックス。
   - 受け入れ: CI の起動計測がジョブサマリーに出る。`window_shown_ms` と `first_frame_ms` の値を PR に書く。
-- [ ] **T4-2 WIC コーデックとジョブ**(05 §4、§9)
+- [x] **T4-2 WIC コーデックとジョブ**(05 §4、§9)
   - `WicCodec`、ワーカープール、`App::dispatch`、`open_image` と `export`。
   - 受け入れ: Windows の CI で、JPEG / PNG / TIFF(8 bit、16 bit、グレー、1 bit)の読み書きの往復テスト、EXIF の向きの適用。中身が不正な `.heic` ファイルを開くと `codec_missing` か `unsupported_format` のどちらかになる(ランナーに入っているコーデック次第なので、どちらも合格とする)。未知の拡張子(`.xyz`)は `unsupported_format`。
 - [ ] **T4-3 キャンバスとタブ**(05 §5、§6、§7.2、§7.7、§7.8、§12 の `--script` と `--ui-snapshot`)
