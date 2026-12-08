@@ -361,8 +361,10 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 name = "pettan-app"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "embed-manifest",
  "pettan-core",
+ "serde",
  "serde_json",
  "windows",
 ]
@@ -382,6 +384,12 @@ dependencies = [
 [[package]]
 name = "pettan-e2e"
 version = "0.1.0"
+dependencies = [
+ "base64",
+ "pettan-core",
+ "serde_json",
+ "windows",
+]
 
 [[package]]
 name = "pettan-headless"

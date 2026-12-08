@@ -218,7 +218,8 @@ impl App {
     /// Common tail of every change (spec 05 §4 `after_change`).
     fn after_change(&mut self) {
         self.sync_views();
-        // T4-3: request a render of the active document; T4-4: notify control connections.
+        // T4-3: request a render of the active document. Control connections are notified
+        // by the UI thread after every message (`ipc::publish_state`, spec 05 §4).
         self.redraw = true;
     }
 

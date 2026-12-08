@@ -59,6 +59,8 @@ opt-level = 2
 
 - `default-members` を OS 非依存のクレートにしておくことで、Linux で素の `cargo test` がそのまま通る。
 - `pettan-core` は `#![forbid(unsafe_code)]`。
+- `pettan-e2e` は、テスト対象の `pettan.exe` を見つけて止めるため(08 §3.1 の `GetNamedPipeServerProcessId` と `TerminateProcess`)
+  に限って `unsafe` を使う(`tests/e2e/src/lib.rs` の 2 関数)。製品のコードではないので、05 §1 の「`unsafe` は `pettan-app` の `win/` と `pettan-mcp` だけ」の例外とする。
 - `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
   (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
   ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
@@ -277,7 +279,10 @@ jobs:
       - name: Check versions
         shell: pwsh
         run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
-      - run: cargo build --release -p pettan-app -p pettan-mcp
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1      # e2e が使う画像(§5)
       - run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: Package
         shell: pwsh
