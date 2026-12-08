@@ -26,6 +26,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
 
+use crate::deferred::{initialize_ok, Deferred, Step, INITIALIZED};
 use crate::name::{pipe_name, pipe_path};
 use crate::relay::{handshake_ok, pump, read_line, HANDSHAKE};
 
@@ -33,15 +34,45 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RETRY_INTERVAL: Duration = Duration::from_millis(100);
 
 pub fn run() -> i32 {
-    let pipe = match connect() {
-        Ok(p) => Arc::new(p),
-        Err(msg) => {
-            eprintln!("pettan-mcp: {msg}");
-            return 1;
+    let mut stdin = io::stdin().lock();
+    let mut deferred = Deferred::new();
+    let mut line = Vec::new();
+
+    // Answer the client ourselves until a tool is called (spec 04 §2 step 1, issue #21).
+    let pipe = loop {
+        match read_line(&mut stdin, &mut line) {
+            Ok(true) => {}
+            // The client went away without calling a tool: pettan was never needed.
+            Ok(false) => return 0,
+            Err(e) => {
+                eprintln!("pettan-mcp: 標準入力を読めませんでした: {e}");
+                return 1;
+            }
+        }
+        let reply = match deferred.on_line(&line) {
+            Step::Nothing => continue,
+            Step::Reply(r) => r,
+            Step::Connect => match connect().and_then(|p| replay(&p, &deferred).map(|()| p)) {
+                Ok(p) => break p,
+                Err(msg) => {
+                    eprintln!("pettan-mcp: {msg}");
+                    deferred.unreachable(&line, &msg)
+                }
+            },
+        };
+        let mut out = io::stdout().lock();
+        if writeln!(out, "{reply}").and_then(|()| out.flush()).is_err() {
+            return 0;
         }
     };
+    let pipe = Arc::new(pipe);
+    // The call that needed pettan.
+    if let Err(e) = (&*pipe).write_all(&line) {
+        eprintln!("pettan-mcp: パイプへの書き込みに失敗しました: {e}");
+        return 1;
+    }
 
-    // Pipe -> stdout. A broken pipe means pettan.exe went away: exit 0 (spec 04 §2 step 5).
+    // Pipe -> stdout. A broken pipe means pettan.exe went away: exit 0 (spec 04 §2 step 6).
     let reader = Arc::clone(&pipe);
     std::thread::spawn(move || {
         let out = io::stdout().lock();
@@ -53,7 +84,7 @@ pub fn run() -> i32 {
     });
 
     // stdin -> pipe on the main thread. stdin EOF means the MCP client is done.
-    match pump(io::stdin().lock(), &*pipe) {
+    match pump(&mut stdin, &*pipe) {
         Ok(()) => 0,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => 0,
         Err(e) => {
@@ -62,6 +93,37 @@ pub fn run() -> i32 {
         }
     }
     // Dropping `pipe` with the process closes the handle.
+}
+
+/// Brings a new MCP connection to where the client is (spec 04 §2 step 5): its `initialize`
+/// (the answer is dropped; the client already has one) and `notifications/initialized`.
+fn replay(pipe: &Pipe, deferred: &Deferred) -> Result<(), String> {
+    let Some(init) = deferred.replay() else {
+        return Err("initialize の前にツールが呼ばれました".into());
+    };
+    let mut w = pipe;
+    w.write_all(init.as_bytes())
+        .and_then(|()| w.write_all(b"\n"))
+        .map_err(|e| format!("initialize を送れませんでした: {e}"))?;
+    let mut reader = BufReader::new(pipe);
+    let mut reply = Vec::new();
+    match read_line(&mut reader, &mut reply) {
+        Ok(true) if initialize_ok(&reply) => {}
+        Ok(true) => {
+            return Err(format!(
+                "pettan が initialize を受け付けませんでした: {}",
+                String::from_utf8_lossy(&reply).trim_end()
+            ))
+        }
+        Ok(false) => return Err("pettan が initialize の途中で接続を切りました".into()),
+        Err(e) => return Err(format!("initialize の応答を読めませんでした: {e}")),
+    }
+    // As with the handshake: nothing more comes until asked, so no data is lost.
+    debug_assert!(reader.buffer().is_empty());
+    drop(reader);
+    w.write_all(INITIALIZED.as_bytes())
+        .and_then(|()| w.write_all(b"\n"))
+        .map_err(|e| format!("initialized の通知を送れませんでした: {e}"))
 }
 
 fn connect() -> Result<Pipe, String> {

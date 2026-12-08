@@ -63,7 +63,7 @@ opt-level = 2
   に限って `unsafe` を使う(`tests/e2e/src/lib.rs` の 2 関数)。製品のコードではないので、05 §1 の「`unsafe` は `pettan-app` の `win/` と `pettan-mcp` だけ」の例外とする。
 - `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
   (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
-  ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
+  ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継、つなぐ前の応答)は
   `#[cfg(windows)]` の外に置き、Linux でもテストする。
 - `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
   Windows 上でビルドし、かつ `CARGO_CFG_WINDOWS` が設定されているときだけ、リソース(マニフェスト、アイコン、

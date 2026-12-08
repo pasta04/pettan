@@ -149,7 +149,7 @@ GitHub のランナーには GPU が無いが、Direct2D はソフトウェア�
 | `mcp_scan_flow` | 合成スキャン(原稿 3 枚)を開く → `detect_regions`(3 件)→ `get_preview(regions)`(JPEG として復号できる)→ `extract_regions` → 各ドキュメントを `export` → 書き出した PNG を読み、大きさと内容が期待どおり |
 | `mcp_adjust_export` | `set_adjustments` → `export`(JPEG / 16 bit TIFF / 1 bit PNG)→ 形式とビット深度を確認 |
 | `mcp_errors` | 存在しないファイル、未保存での `close_document`、既存ファイルへの `export` |
-| `bridge_autostart` | `pettan.exe` が起動していない状態で `pettan-mcp.exe` を起動 → 自動で起動して `initialize` が通る |
+| `bridge_autostart` | `pettan.exe` が起動していない状態で `pettan-mcp.exe` を起動 → `initialize`・`tools/list`・`ping` にはブリッジが答え、`pettan.exe` は起動しない(パイプが無い)→ 最初の `tools/call` で自動で起動して、その結果が返る(04 §2、#21) |
 | `second_instance` | 起動中に `pettan.exe <file>` を実行 → すぐ終了し、`list_documents` にタブが増える |
 | `control_state` | コントロール接続で `subscribe` → MCP 側から `set_adjustments` → `state` 通知に値が反映される |
 | `undo_shared` | MCP で編集 → コントロール接続から `undo` → 元に戻る |

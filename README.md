@@ -44,8 +44,9 @@ pettan の実行ファイルにはコード署名をしていません。初め�
 
 ## Claude から使う(MCP)
 
-MCP クライアントには `pettan-mcp.exe` を登録します。pettan が起動していなければ自動で起動し、
-起動中ならそのウィンドウにつながります。Claude が行った操作は画面に表示され、`Ctrl+Z` で取り消せます。
+MCP クライアントには `pettan-mcp.exe` を登録します。Claude が初めて pettan のツールを使うときに、
+pettan が起動していなければ自動で起動し、起動中ならそのウィンドウにつながります
+(Claude Desktop や Claude Code を起動しただけでは、pettan は起動しません)。Claude が行った操作は画面に表示され、`Ctrl+Z` で取り消せます。
 
 **Claude Code**
 

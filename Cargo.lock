@@ -450,6 +450,8 @@ dependencies = [
 name = "pettan-mcp"
 version = "0.2.0"
 dependencies = [
+ "pettan-core",
+ "serde_json",
  "windows",
 ]
 

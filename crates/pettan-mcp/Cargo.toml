@@ -6,6 +6,12 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+# The protocol handling of pettan itself, so the bridge can answer `initialize` and
+# `tools/list` before pettan.exe runs (spec 04 §2). Only the MCP parts are linked.
+[dependencies]
+pettan-core.workspace = true
+serde_json.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
     "Win32_Foundation",
