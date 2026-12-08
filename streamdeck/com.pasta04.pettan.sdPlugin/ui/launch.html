@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="utf-8" />
+		<title>pettan を起動</title>
+		<!-- Bundled, not loaded from the CDN (spec 06 §6). -->
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="pi.css" />
+	</head>
+	<body>
+		<sdpi-item label="pettan.exe">
+			<sdpi-file setting="path" accept=".exe"></sdpi-file>
+		</sdpi-item>
+		<p class="note">pettan が起動していないときだけ起動します。</p>
+	</body>
+</html>

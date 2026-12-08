@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="utf-8" />
+		<title>調整値の増減</title>
+		<!-- Bundled, not loaded from the CDN (spec 06 §6). -->
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="pi.css" />
+	</head>
+	<body>
+		<sdpi-item label="パラメータ">
+			<sdpi-select setting="param" default="exposure">
+				<option value="exposure">露出</option>
+				<option value="brightness">明るさ</option>
+				<option value="contrast">コントラスト</option>
+				<option value="highlights">ハイライト</option>
+				<option value="shadows">シャドウ</option>
+				<option value="black_point">黒点</option>
+				<option value="white_point">白点</option>
+				<option value="gamma">ガンマ</option>
+				<option value="temperature">色温度</option>
+				<option value="tint">色かぶり補正</option>
+				<option value="saturation">彩度</option>
+				<option value="vibrance">自然な彩度</option>
+				<option value="hue">色相</option>
+				<option value="sharpen">シャープ</option>
+				<option value="denoise">ノイズ除去</option>
+				<option value="binarize.threshold">しきい値</option>
+				<option value="binarize.radius">2 値化 半径</option>
+				<option value="binarize.offset">2 値化 オフセット</option>
+				<option value="binarize.softness">2 値化 なめらかさ</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="刻み">
+			<sdpi-textfield setting="step" placeholder="例: 5、-5"></sdpi-textfield>
+		</sdpi-item>
+		<p class="note">刻みは表示上の値で指定します(負の値で減らします)。パラメータを変えると既定の刻みに戻ります。長押しで繰り返します。</p>
+	</body>
+</html>

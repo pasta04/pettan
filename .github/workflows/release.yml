@@ -1,0 +1,76 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check versions
+        shell: pwsh
+        run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1
+      - run: cargo test --release -p pettan-e2e -- --test-threads=1
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          $dir = "dist/pettan-$v-windows-x64"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/pettan.exe, target/release/pettan-mcp.exe, README.md, LICENSE $dir
+          Compress-Archive -Path "$dir/*" -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+
+  build-streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm run pack            # streamdeck pack com.pasta04.pettan.sdPlugin --output ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streamdeck
+          path: dist/*.streamDeckPlugin
+
+  release:
+    needs: [build-windows, build-streamdeck]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS.txt
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" dist/*
+          --repo "${{ github.repository }}"
+          --title "${{ github.ref_name }}"
+          --generate-notes
+          ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}

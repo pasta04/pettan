@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="utf-8" />
+		<title>クイック書き出し</title>
+		<!-- Bundled, not loaded from the CDN (spec 06 §6). -->
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="pi.css" />
+	</head>
+	<body>
+		<sdpi-item label="形式">
+			<sdpi-select setting="format" default="jpeg">
+				<option value="jpeg">JPEG</option>
+				<option value="png">PNG</option>
+				<option value="tiff">TIFF</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="品質">
+			<sdpi-range setting="quality" min="1" max="100" step="1" default="92" showlabels></sdpi-range>
+		</sdpi-item>
+		<p class="note">元のファイルと同じフォルダーに「名前_1.jpg」のような別名で書き出します。既存のファイルは上書きしません。品質は JPEG のときだけ使います。</p>
+	</body>
+</html>

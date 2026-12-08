@@ -1,0 +1,89 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+      - name: params.generated.json is up to date
+        run: |
+          cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
+          git diff --exit-code streamdeck/src/params.generated.json
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
+      - name: Generate test assets
+        shell: pwsh
+        run: ./scripts/make-assets.ps1
+      # Before the tests, so processes they start cannot disturb the timings.
+      - name: Startup benchmark
+        shell: pwsh
+        run: ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+      - run: cargo test --release -p pettan-app -p pettan-mcp
+      - name: End-to-end
+        run: cargo test --release -p pettan-e2e -- --test-threads=1
+      - name: UI snapshots
+        shell: pwsh
+        run: ./scripts/ui-snapshots.ps1
+      - name: Leftover processes
+        if: always()
+        shell: pwsh
+        run: Get-Process pettan* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, CPU, StartTime -AutoSize | Out-String -Width 200
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pettan-windows-x64
+          path: |
+            target/release/pettan.exe
+            target/release/pettan-mcp.exe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ui-snapshots
+          path: dist/snapshots/
+
+  streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: streamdeck/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run validate

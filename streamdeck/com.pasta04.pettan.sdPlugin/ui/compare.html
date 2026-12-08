@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja">
+	<head>
+		<meta charset="utf-8" />
+		<title>補正前を表示</title>
+		<!-- Bundled, not loaded from the CDN (spec 06 §6). -->
+		<script src="sdpi-components.js"></script>
+		<link rel="stylesheet" href="pi.css" />
+	</head>
+	<body>
+		<sdpi-item label="動作">
+			<sdpi-select setting="behavior" default="hold">
+				<option value="hold">押している間</option>
+				<option value="toggle">押すたびに切り替え</option>
+			</sdpi-select>
+		</sdpi-item>
+	</body>
+</html>

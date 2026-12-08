@@ -1,0 +1,7 @@
+/target
+/dist
+node_modules/
+streamdeck/**/bin/
+streamdeck/**/logs/
+*.streamDeckPlugin
+/.claude/worktrees/

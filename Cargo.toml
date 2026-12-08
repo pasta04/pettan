@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "tests/e2e"]
+default-members = ["crates/pettan-core", "crates/pettan-headless"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/pasta04/pettan"
+
+[workspace.dependencies]
+pettan-core = { path = "crates/pettan-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rayon = "1"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+windows = "0.101"
+embed-resource = "3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.pettan-core]
+opt-level = 2
