@@ -185,6 +185,9 @@ document_id を省略すると、アクティブなタブが対象になりま�
 5. 切り出した各ドキュメントを get_preview で確認し、必要なら rotate / crop / set_adjustments で直す
 6. export で保存する
 
+検出は、スキャナーの台のような一様な背景を前提にしています。机の上などをカメラで撮った写真(模様のある背景、
+遠近のゆがみ)では検出できません。その場合は get_preview(overlay: "grid") で座標を読み取り、regions を指定してください。
+
 get_preview の画像は縮小されています。応答の scale を掛けるとキャンバス座標になります
 (キャンバス x = region.x + プレビュー x × scale)。細部は region を指定して拡大して確認してください。
 ```
