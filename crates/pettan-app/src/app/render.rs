@@ -186,6 +186,7 @@ impl App {
             tabs,
             tab_scroll: self.ui.tab_scroll,
             hover: self.ui.hover,
+            tools: self.tools_model(),
         }
     }
 }

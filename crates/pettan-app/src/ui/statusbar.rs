@@ -46,10 +46,14 @@ pub fn status_items(model: &FrameModel) -> (Vec<StatusItem>, Vec<StatusItem>) {
         left.push(StatusItem::new(format!("{} × {} px", i.width, i.height)));
         left.push(StatusItem::new(format!("{} dpi", i.dpi.round())));
         left.push(StatusItem::new(zoom_text(i.zoom)));
-        let coords = i
-            .cursor
-            .map(|(x, y)| format!("x: {x}  y: {y}"))
-            .unwrap_or_default();
+        // With the crop tool, the selection replaces the coordinates (spec 05 §7.7).
+        let coords = match &model.tools.crop {
+            Some(c) => super::tools::crop::status_text(&c.rect),
+            None => i
+                .cursor
+                .map(|(x, y)| format!("x: {x}  y: {y}"))
+                .unwrap_or_default(),
+        };
         left.push(StatusItem {
             text: coords,
             min_text: Some(COORDS_SAMPLE),
@@ -166,5 +170,17 @@ mod tests {
         assert_eq!(l[3].text, "");
         assert!(r.is_empty());
         assert!(status_items(&FrameModel::default()).0.is_empty());
+
+        m.tools.crop = Some(crate::ui::tools::CropModel {
+            rect: pettan_core::geom::RotRect {
+                cx: 0.0,
+                cy: 0.0,
+                width: 300.0,
+                height: 200.0,
+                angle: 1.5,
+            },
+            rotating: false,
+        });
+        assert_eq!(status_items(&m).0[3].text, "300 × 200、1.50°");
     }
 }

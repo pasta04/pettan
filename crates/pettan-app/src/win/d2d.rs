@@ -359,6 +359,10 @@ impl D2dPainter<'_> {
     }
 
     fn path(&self, points: &[Point]) -> Option<ID2D1PathGeometry> {
+        self.figure(points, true)
+    }
+
+    fn figure(&self, points: &[Point], closed: bool) -> Option<ID2D1PathGeometry> {
         let (first, rest) = points.split_first()?;
         // SAFETY: the sink is closed before the geometry is used.
         unsafe {
@@ -367,7 +371,11 @@ impl D2dPainter<'_> {
             sink.BeginFigure(point(*first), D2D1_FIGURE_BEGIN_FILLED);
             let rest: Vec<Vector2> = rest.iter().map(|&p| point(p)).collect();
             sink.AddLines(&rest);
-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.EndFigure(if closed {
+                D2D1_FIGURE_END_CLOSED
+            } else {
+                D2D1_FIGURE_END_OPEN
+            });
             sink.Close().ok()?;
             Some(geo)
         }
@@ -416,6 +424,17 @@ impl Painter for D2dPainter<'_> {
             if let Some((c, w)) = stroke {
                 self.target.DrawGeometry(&geo, self.brush(c), w as f32, None);
             }
+        }
+    }
+
+    fn polyline(&mut self, points: &[Point], color: Color, width: f64) {
+        let Some(geo) = self.figure(points, false) else {
+            return;
+        };
+        // SAFETY: as above.
+        unsafe {
+            self.target
+                .DrawGeometry(&geo, self.brush(color), width as f32, None)
         }
     }
 

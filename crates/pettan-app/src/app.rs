@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 mod input;
 mod render;
+mod tools;
 
 pub use input::UiState;
 use render::RenderState;
@@ -337,6 +338,9 @@ impl App {
                 json!({})
             }
             Command::SetTool { tool } => {
+                if self.view.tool != tool {
+                    self.tool_changed();
+                }
                 self.view.tool = tool;
                 json!({})
             }

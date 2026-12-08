@@ -203,7 +203,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         let class = HSTRING::from(CLASS_NAME);
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
+            // CS_DBLCLKS: double clicks crop and extract regions (spec 05 §7.9, §8.2).
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -854,6 +855,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         }
         WM_LBUTTONDOWN => {
             effect = button_down(hwnd, lparam, MouseButton::Left);
+            true
+        }
+        WM_LBUTTONDBLCLK => {
+            // With CS_DBLCLKS this replaces the second WM_LBUTTONDOWN: press, then double click.
+            effect = button_down(hwnd, lparam, MouseButton::Left);
+            let pos = lparam_point(lparam);
+            with_shell(|s| s.app.input(Input::DoubleClick { pos }));
             true
         }
         WM_MBUTTONDOWN => {

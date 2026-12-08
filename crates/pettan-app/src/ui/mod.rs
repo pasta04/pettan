@@ -6,15 +6,19 @@
 
 pub mod canvas;
 pub mod input;
+pub mod overlay;
 pub mod statusbar;
 pub mod tabbar;
 pub mod theme;
+pub mod toolbar;
+pub mod tools;
 
 use pettan_core::geom::{Point, Rect, Size};
 
 pub use canvas::CanvasModel;
 pub use statusbar::BUSY_TEXT;
 pub use tabbar::{TabHit, TabItem, TabKey, TabStrip};
+pub use tools::ToolsModel;
 
 /// sRGB colour with straight alpha.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +66,13 @@ pub trait Painter {
     fn fill_rounded_rect(&mut self, r: Rect, radius: f64, color: Color);
     fn line(&mut self, a: Point, b: Point, color: Color, width: f64);
     fn polygon(&mut self, points: &[Point], fill: Option<Color>, stroke: Option<(Color, f64)>);
+    /// An open path through `points` (toolbar icons, spec 05 §7.3). The default draws the
+    /// segments one by one; Direct2D draws one path so the joints are clean.
+    fn polyline(&mut self, points: &[Point], color: Color, width: f64) {
+        for w in points.windows(2) {
+            self.line(w[0], w[1], color, width);
+        }
+    }
     fn text(&mut self, s: &str, r: Rect, style: TextStyle, color: Color);
     fn measure_text(&mut self, s: &str, style: TextStyle) -> Size;
     fn push_clip(&mut self, r: Rect);
@@ -187,6 +198,8 @@ pub struct FrameModel {
     /// Scroll the tab strip so the active tab is visible (it just changed).
     pub reveal_active_tab: bool,
     pub hover: Option<TabHit>,
+    /// Toolbar, crop frame, straighten line and detected regions (spec 05 §7.3, §7.9, §8).
+    pub tools: ToolsModel,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -223,6 +236,7 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
     p.fill_rect(layout.client, BACKGROUND);
     if let Some(c) = &model.canvas {
         canvas::paint_canvas(p, c, scale);
+        tools::paint_overlays(p, &c.view, &model.tools, scale);
     }
     for r in [layout.tabbar, layout.toolbar, layout.panel, layout.statusbar] {
         p.fill_rect(r, PANEL);
@@ -239,6 +253,8 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
     p.fill_rect(Rect::new(sb.x, sb.y, sb.width, bw), BORDER);
     let mb = layout.menu_button;
     p.fill_rect(Rect::new(mb.right() - bw, mb.y, bw, mb.height - bw), BORDER);
+    let toolbar_layout = toolbar::ToolbarLayout::compute(layout.toolbar, scale);
+    toolbar::paint_toolbar(p, &toolbar_layout, &model.tools.toolbar, scale);
 
     p.text(
         "≡",
@@ -283,6 +299,10 @@ pub fn paint_frame(p: &mut dyn Painter, layout: &Layout, scale: Scale, model: &F
             p.text(&toast.message, text_r, style, TEXT);
             toast_rect_out = Some(r);
         }
+    }
+    if let Some(b) = model.tools.toolbar.hover {
+        // Last, so the tooltip lies over the canvas.
+        toolbar::paint_tooltip(p, &toolbar_layout, layout.toolbar, layout.client, b, scale);
     }
     Painted {
         tabs,
