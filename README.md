@@ -55,9 +55,15 @@ claude mcp add pettan -- "C:\Tools\pettan\pettan-mcp.exe"
 
 **Claude Desktop**
 
-Claude Desktop の [設定] → [開発者] → [構成を編集] で設定ファイル(`claude_desktop_config.json`)を開き、次を書き足します。
-ファイルの場所は配布形態によって違うので(Microsoft Store 版は `%APPDATA%\Claude\` ではありません)、
-パスを探して直接開くのではなく、この画面から開いてください。
+Claude Desktop の設定画面にある「ローカル MCP サーバーの設定を編集する」ボタンを押すと、
+設定ファイル `claude_desktop_config.json` のあるフォルダがエクスプローラーで開きます。
+そのフォルダの `claude_desktop_config.json` をメモ帳などで開き、次を書き足します。
+
+- ボタンの場所の例(2026 年 12 月時点の Windows 版): [設定] → [デスクトップアプリ] → [拡張機能] の [管理] →
+  [ローカル MCP サーバー] の [設定を編集]。Claude Desktop の画面は変わることがあるので、見つからないときは
+  設定画面の中で「MCP」や「設定を編集」を探してください。
+- ファイルの場所は配布形態によって違うので(Microsoft Store 版は `%APPDATA%\Claude\` ではありません)、
+  パスを探して直接開くのではなく、このボタンから開いてください。
 
 ```json
 {
