@@ -30,6 +30,15 @@ export const PLUGIN_ICON = {
 	glyph: { offset: 2.5, scale: 0.75, strokeWidth: 2.2 },
 };
 
+/**
+ * The tool icons of pettan's toolbar (crates/pettan-app/src/ui/toolbar.rs `icon`), which are drawn
+ * on a 24 × 24 grid: scaled to this 20 × 20 grid, with the stroke widened so it stays 1.5 (#23).
+ */
+const S24 = S.replace('stroke-width="1.5"', 'stroke-width="1.8"');
+function grid24(markup: string): string {
+	return `<g transform="scale(${20 / 24})">${markup}</g>`;
+}
+
 /** Inner markup per icon name. Names with a suffix are variants chosen by a setting. */
 export const ICONS: Readonly<Record<string, string>> = {
 	adjust: `<path d="M3 6 H17 M3 14 H17" ${S}/><circle cx="7" cy="6" r="2.2" ${F}/><circle cx="13" cy="14" r="2.2" ${F}/>`,
@@ -50,6 +59,10 @@ export const ICONS: Readonly<Record<string, string>> = {
 	"zoom-out": `<circle cx="8.5" cy="8.5" r="5.5" ${S}/><path d="M12.5 12.5 L17 17 M6 8.5 H11" ${S}/>`,
 	compare: `<rect x="2.5" y="4" width="15" height="12" rx="1" ${S}/><path d="M3.25 4.75 H10 V15.25 H3.25 Z" ${F}/><path d="M10 2.5 V17.5" ${S}/>`,
 	tool: `<path d="M6 2.5 V14 H17.5" ${S}/><path d="M2.5 6 H14 V17.5" ${S}/>`,
+	"tool-hand": grid24(`<path d="M5 12 V6 A1.5 1.5 0 0 1 8 6 V12 M8 12 V3.5 A1.5 1.5 0 0 1 11 3.5 V12 M11 12 V4 A1.5 1.5 0 0 1 14 4 V12 M14 12 V6.5 A1.5 1.5 0 0 1 17 6.5 V12" ${S24}/><path d="M5.9 18.4 L2.42 13.49 A1.2 1.2 0 0 1 4.38 12.11 L5 13 V12 M5.9 18.4 L8 21.5 H15 L17 17 V12" ${S24}/>`),
+	"tool-move": grid24(`<path d="M12 5 V19 M5 12 H19" ${S24}/><path d="M12 1.5 L15.5 6.5 H8.5 Z M12 22.5 L8.5 17.5 H15.5 Z M1.5 12 L6.5 8.5 V15.5 Z M22.5 12 L17.5 15.5 V8.5 Z" ${F}/>`),
+	"tool-crop": grid24(`<path d="M6 1 V18 H23 M1 6 H18 V23" ${S24}/>`),
+	"tool-straighten": grid24(`<path d="M2 20 H22 M3 15 L21 5" ${S24}/><circle cx="3" cy="15" r="1.8" ${F}/><circle cx="21" cy="5" r="1.8" ${F}/>`),
 	export: `<path d="M3.5 12 V16.5 H16.5 V12" ${S}/><path d="M10 3 V12 M6.5 6.5 L10 3 L13.5 6.5" ${S}/>`,
 	launch: `<rect x="2.5" y="2.5" width="15" height="15" rx="3.5" ${S}/><path d="M8 6.5 V13.5 L13.5 10 Z" ${F}/>`,
 	"adjust-dial": `<circle cx="10" cy="10" r="6.5" ${S}/><path d="M10 10 L10 5.5" ${S}/><path d="M2.5 15 L1.5 17 M17.5 15 L18.5 17" ${S}/>`,
@@ -59,7 +72,17 @@ export const ICONS: Readonly<Record<string, string>> = {
 };
 
 /** Icons chosen by a setting; they have no files of their own. */
-const VARIANTS = ["rotate-ccw", "history-redo", "tab-prev", "zoom-in", "zoom-out"];
+const VARIANTS = [
+	"rotate-ccw",
+	"history-redo",
+	"tab-prev",
+	"zoom-in",
+	"zoom-out",
+	"tool-hand",
+	"tool-move",
+	"tool-crop",
+	"tool-straighten",
+];
 
 /** The action names that have their own icon files (`imgs/actions/<name>/`). */
 export const ACTION_ICON_NAMES: readonly string[] = Object.keys(ICONS).filter(

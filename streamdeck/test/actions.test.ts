@@ -22,6 +22,7 @@ import { ToggleAction } from "../src/actions/toggle";
 import { ToolAction } from "../src/actions/tool";
 import { ZoomAction } from "../src/actions/zoom";
 import { ZoomDialAction } from "../src/actions/zoom-dial";
+import { ICONS } from "../src/icons";
 import type { ActiveDocument, Command, State } from "../src/protocol";
 import { DEFAULT_ADJUSTMENTS } from "./fixtures";
 
@@ -427,6 +428,24 @@ describe("key images follow the state (spec 06 §5.1)", () => {
 		await flush();
 		expect(decode(crop.images.at(-1))).toContain('fill="#4c9aff"');
 		expect(decode(fit.images.at(-1))).toContain(">25%</text>");
+	});
+
+	it("tool keys show the icon of the chosen tool (#23)", async () => {
+		const tool = new ToolAction(asClient());
+		for (const name of ["hand", "move", "crop", "straighten"] as const) {
+			const key = new FakeAction(name);
+			await tool.onWillAppear(ev(key, { tool: name }));
+			expect(decode(key.images[0])).toContain(ICONS[`tool-${name}`]);
+		}
+		// Changing the setting redraws with the new tool's icon.
+		const key = new FakeAction("k");
+		await tool.onWillAppear(ev(key, { tool: "crop" }));
+		await tool.onDidReceiveSettings(ev(key, { tool: "hand" }));
+		expect(decode(key.images.at(-1))).toContain(ICONS["tool-hand"]);
+		// Unknown settings fall back to the default tool and its icon.
+		const other = new FakeAction("k2");
+		await tool.onWillAppear(ev(other, { tool: "pan" }));
+		expect(decode(other.images[0])).toContain(ICONS["tool-move"]);
 	});
 });
 
