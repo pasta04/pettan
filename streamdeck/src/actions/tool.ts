@@ -3,7 +3,7 @@ import { action, type KeyDownEvent } from "@elgato/streamdeck";
 import type { Tool } from "../protocol";
 import { PettanAction, oneOf, type ActionHandle } from "./base";
 
-const TOOLS = ["move", "crop", "straighten"] as const satisfies readonly Tool[];
+const TOOLS = ["hand", "move", "crop", "straighten"] as const satisfies readonly Tool[];
 export type ToolSettings = { tool: Tool };
 
 /** `tool`: selects a tool; accent background while it is the current tool. */

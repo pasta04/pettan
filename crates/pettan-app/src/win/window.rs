@@ -10,8 +10,10 @@ use crate::jobs::{JobEvent, WorkerPool};
 use crate::renderer::{RenderResult, RenderThread};
 use crate::script::{Script, ScriptStatus};
 use crate::ui::input::{AfterExport, Effect, Input, Key, Modifiers, MouseButton, SaveRequest};
+use crate::ui::tools::cursor::CursorKind;
 use crate::ui::{self, theme, Scale};
-use crate::win::d2d::{self, Graphics, WindowTarget};
+use crate::win::cursor::Cursors;
+use crate::win::d2d::{self, Device, DeviceKind, Graphics, HardwareResult, WindowTarget};
 use crate::win::wic::WicCodec;
 use crate::win::{clipboard, dialog, menu, pipe, sys};
 use pettan_core::command::{Command, NewLayerKind};
@@ -20,17 +22,19 @@ use pettan_core::history::Origin;
 use pettan_core::model::DocId;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -42,14 +46,20 @@ pub const WM_APP_REQUEST: u32 = WM_APP + 1;
 pub const WM_APP_JOB_DONE: u32 = WM_APP + 2;
 pub const WM_APP_RENDER_DONE: u32 = WM_APP + 3;
 pub const WM_APP_AFTER_FIRST_FRAME: u32 = WM_APP + 4;
+pub const WM_APP_GPU_DEVICE: u32 = WM_APP + 5;
 
 const TOAST_TIMER: usize = 1;
 /// A throttled control-API `state` notification is due (spec 04 §5.2).
 const STATE_TIMER: usize = 2;
 const WORKER_THREADS: usize = 2;
+/// Times the hardware device is created per process: once after the first frame and again
+/// after device losses. Past that the window stays on WARP (spec 05 §6.2).
+const MAX_GPU_ATTEMPTS: u32 = 3;
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 /// `WM_MOUSELEAVE` (defined in the Controls feature, which is not worth pulling in).
 const WM_MOUSELEAVE: u32 = 0x02a3;
+/// The application icon: `1 ICON` in build.rs (spec 07 §1).
+const ICON_ID: u16 = 1;
 /// One wheel notch (`WHEEL_DELTA`).
 const WHEEL_DELTA_F: f64 = 120.0;
 
@@ -59,9 +69,21 @@ struct Bench {
     times: StartupTimes,
     /// Files were given: wait for them before recording `first_image_ms` / `full_image_ms`.
     wait_images: bool,
+    /// The hardware device was used for a frame, or will not be (spec 05 §12 `gpu_frame_ms`).
+    gpu_settled: bool,
     /// The opens finished; the next frame that shows the final render result is `t4`.
     images_done: bool,
     written: bool,
+}
+
+/// The hardware device made on another thread after the first frame (spec 05 §2 step 7).
+enum Gpu {
+    /// Not started (before the first frame, or after a device loss).
+    Idle,
+    /// Being created; `WM_APP_GPU_DEVICE` says the result is in the channel.
+    Pending(Receiver<HardwareResult>),
+    /// In use, or given up on (the window stays on WARP).
+    Done,
 }
 
 /// `--script` / `--ui-snapshot` bookkeeping (spec 05 §12).
@@ -84,7 +106,11 @@ struct Shell {
     pipe_server: Option<pipe::Server>,
     hub: StateHub,
     graphics: Option<Graphics>,
+    /// The device `target` draws with: WARP for the first frame, then the hardware one.
+    device: Option<Device>,
     target: Option<WindowTarget>,
+    gpu: Gpu,
+    gpu_attempts: u32,
     scale: Scale,
     client: (u32, u32),
     first_frame: bool,
@@ -105,6 +131,9 @@ struct Shell {
     force_close: bool,
     /// The high half of a UTF-16 surrogate pair from `WM_CHAR`.
     high_surrogate: Option<u16>,
+    /// Mouse cursors and the one last set (spec 05 §7.10).
+    cursors: Cursors,
+    cursor_shown: Option<CursorKind>,
 }
 
 thread_local! {
@@ -175,6 +204,50 @@ fn initial_rect() -> (i32, i32, i32, i32) {
     (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
 }
 
+/// The application icon at `size` × `size` px (LoadImageW picks and scales the closest image
+/// of the ICO). `None` only leaves Windows' default icon, so failures are not reported.
+fn load_icon(instance: HINSTANCE, size: i32) -> Option<HICON> {
+    // SAFETY: MAKEINTRESOURCE(ICON_ID): an integer resource id passed in the name pointer.
+    let icon = unsafe {
+        LoadImageW(
+            Some(instance),
+            PCWSTR(ICON_ID as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    };
+    icon.ok().map(|h| HICON(h.0))
+}
+
+/// Window icons (title bar, taskbar, Alt+Tab) sized for `dpi`. The class icons are made for
+/// the system DPI; a window on a monitor with another DPI (per-monitor v2) gets its own so
+/// they are not scaled blurry (spec 05 §2 step 3).
+fn set_window_icons(hwnd: HWND, dpi: u32) {
+    // SAFETY: the module handle of our own exe; WM_SETICON takes an icon we own and returns
+    // the previous window icon (only ever one set here), which is then ours to destroy.
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+        for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let Some(icon) = load_icon(instance.into(), GetSystemMetricsForDpi(metric, dpi)) else {
+                continue;
+            };
+            let old = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(which as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+            if old.0 != 0 {
+                let _ = DestroyIcon(HICON(old.0 as *mut _));
+            }
+        }
+    }
+}
+
 fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
@@ -216,6 +289,10 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // Title bar, taskbar and Alt+Tab. Sized for the system DPI; set_window_icons
+            // covers windows on monitors with another DPI.
+            hIcon: load_icon(instance.into(), GetSystemMetrics(SM_CXICON)).unwrap_or_default(),
+            hIconSm: load_icon(instance.into(), GetSystemMetrics(SM_CXSMICON)).unwrap_or_default(),
             // Painted before the first frame, so the window never flashes white (spec 05 §2).
             hbrBackground: CreateSolidBrush(colorref(theme::BACKGROUND)),
             lpszClassName: PCWSTR(class.as_ptr()),
@@ -239,8 +316,12 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
             Some(instance.into()),
             None,
         )?;
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi != GetDpiForSystem() {
+            set_window_icons(hwnd, dpi);
+        }
         if let Some((cw, ch)) = args.window_size {
-            let (ow, oh) = outer_size(cw as i32, ch as i32, GetDpiForWindow(hwnd));
+            let (ow, oh) = outer_size(cw as i32, ch as i32, dpi);
             // Allow a window larger than the screen (CI runners have small screens).
             FORCED_OUTER.with(|f| f.set(Some((ow, oh))));
             let _ = SetWindowPos(
@@ -287,6 +368,7 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         path,
         times: StartupTimes::default(),
         wait_images: !args.files.is_empty(),
+        gpu_settled: false,
         images_done: false,
         written: false,
     });
@@ -308,7 +390,10 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         pipe_server: None,
         hub: StateHub::default(),
         graphics: None,
+        device: None,
         target: None,
+        gpu: Gpu::Idle,
+        gpu_attempts: 0,
         scale: window_scale(hwnd),
         client: client_size(hwnd),
         first_frame: false,
@@ -323,6 +408,8 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         confirm_close: !args.is_test_run(),
         force_close: false,
         high_surrogate: None,
+        cursors: Cursors::default(),
+        cursor_shown: None,
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.on_size());
@@ -412,6 +499,9 @@ impl Shell {
         if self.app.take_redraw() {
             invalidate(self.hwnd);
         }
+        // WM_SETCURSOR only comes with mouse moves outside a capture; keys (Space) and
+        // drags change the cursor too.
+        self.show_cursor(false);
         let serial = self.app.toast_serial();
         if self.app.has_toast() && serial != self.toast_timer_serial {
             self.toast_timer_serial = serial;
@@ -425,6 +515,18 @@ impl Shell {
                 );
             }
         }
+    }
+
+    /// Sets the cursor for the pointer's place and the current drag (spec 05 §7.10).
+    /// Unless `force` (WM_SETCURSOR), only when it changed and the pointer is ours.
+    fn show_cursor(&mut self, force: bool) {
+        let kind = self.app.cursor_kind();
+        if !force && (self.cursor_shown == Some(kind) || self.app.ui.cursor.is_none()) {
+            return;
+        }
+        self.cursor_shown = Some(kind);
+        let dpi = (self.scale.0 * 96.0).round() as u32;
+        self.cursors.show(kind, dpi);
     }
 
     fn on_size(&mut self) {
@@ -457,28 +559,30 @@ impl Shell {
         let no_document = self.app.session.active.is_none();
         let scale = self.scale;
         if self.graphics.is_none() {
-            let g =
+            let (g, times) =
                 Graphics::new().map_err(|e| format!("Direct2D を初期化できませんでした: {}", e.message()))?;
+            if let Some(b) = &mut self.bench {
+                b.times.d2d_factory_ms = Some(times.d2d_factory_ms);
+                b.times.dwrite_ms = Some(times.dwrite_ms);
+            }
             self.graphics = Some(g);
         }
-        let g = self.graphics.as_mut().expect("just created");
         if self.target.is_none() {
-            let t = WindowTarget::new(g, self.hwnd, self.client.0, self.client.1)
-                .map_err(|e| format!("描画先を作れませんでした: {}", e.message()))?;
-            self.target = Some(t);
+            self.create_target()?;
         }
+        let g = self.graphics.as_mut().expect("just created");
         let target = self.target.as_mut().expect("just created");
+        let kind = target.kind;
         let image = self.app.shown_image().cloned();
         let mut painted = None;
+        let started = Instant::now();
         let drawn = target
             .draw(g, image.as_deref(), |p| {
                 painted = Some(ui::paint_frame(p, &layout, scale, &model));
             })
             .map_err(|e| format!("描画に失敗しました: {}", e.message()))?;
         if !drawn {
-            // Device lost: recreate on the next frame (spec 05 §6.2).
-            self.target = None;
-            invalidate(self.hwnd);
+            self.device_lost();
             return Ok(());
         }
         if let Some(p) = painted {
@@ -488,11 +592,16 @@ impl Shell {
         if !self.first_frame {
             self.first_frame = true;
             if let Some(b) = &mut self.bench {
+                b.times.first_draw_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
                 b.times.first_frame_ms = Some(sys::ms_since_process_start());
             }
             post(self.hwnd, WM_APP_AFTER_FIRST_FRAME);
         }
         if let Some(b) = &mut self.bench {
+            if kind == DeviceKind::Hardware && b.times.gpu_frame_ms.is_none() {
+                b.times.gpu_frame_ms = Some(sys::ms_since_process_start());
+                b.gpu_settled = true;
+            }
             if b.wait_images {
                 let now = sys::ms_since_process_start();
                 // Step 8: the first frame with image content (the preview, spec 05 §9.4), or,
@@ -510,6 +619,112 @@ impl Shell {
         Ok(())
     }
 
+    /// A target for the current device: WARP unless the hardware device has arrived (spec
+    /// 05 §6.2). A device whose target cannot be made (e.g. removed while the window was
+    /// resized) is treated as lost.
+    fn create_target(&mut self) -> std::result::Result<(), String> {
+        let (w, h) = self.client;
+        if let Some(device) = &self.device {
+            match WindowTarget::new(device, self.hwnd, w, h) {
+                Ok(t) => {
+                    self.target = Some(t);
+                    return Ok(());
+                }
+                Err(_) => self.device_lost(),
+            }
+        }
+        let g = self.graphics.as_ref().ok_or("Direct2D が初期化されていません")?;
+        let started = Instant::now();
+        // WARP needs no GPU driver; the hardware device is only the fallback here.
+        let device = Device::new(g, DeviceKind::Warp)
+            .or_else(|_| Device::new(g, DeviceKind::Hardware))
+            .map_err(|e| format!("Direct3D のデバイスを作れませんでした: {}", e.message()))?;
+        let device_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        let target = WindowTarget::new(&device, self.hwnd, w, h)
+            .map_err(|e| format!("描画先を作れませんでした: {}", e.message()))?;
+        let target_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if let Some(b) = &mut self.bench {
+            if !self.first_frame {
+                b.times.device_ms = Some(device_ms);
+                b.times.target_ms = Some(target_ms);
+            }
+        }
+        self.device = Some(device);
+        self.target = Some(target);
+        Ok(())
+    }
+
+    /// `D2DERR_RECREATE_TARGET` or a removed device: the next frame starts again on WARP,
+    /// and a lost hardware device is created again on another thread (spec 05 §6.2).
+    fn device_lost(&mut self) {
+        let was_hardware = self
+            .device
+            .as_ref()
+            .is_some_and(|d| d.kind == DeviceKind::Hardware);
+        // The target first: it must release its swap chain before the device goes.
+        self.target = None;
+        self.device = None;
+        if was_hardware && matches!(self.gpu, Gpu::Done) {
+            self.gpu = Gpu::Idle;
+            self.start_gpu();
+        }
+        invalidate(self.hwnd);
+    }
+
+    /// Step 7: start creating the hardware device on another thread.
+    fn start_gpu(&mut self) {
+        if !matches!(self.gpu, Gpu::Idle) {
+            return;
+        }
+        let Some(g) = &self.graphics else { return };
+        if self.gpu_attempts >= MAX_GPU_ATTEMPTS {
+            self.gpu = Gpu::Done;
+            self.settle_gpu_bench();
+            return;
+        }
+        self.gpu_attempts += 1;
+        let notify = self.hwnd.0 as usize;
+        match d2d::spawn_hardware_device(g, move || post(HWND(notify as *mut _), WM_APP_GPU_DEVICE)) {
+            Ok(rx) => self.gpu = Gpu::Pending(rx),
+            Err(_) => {
+                self.gpu = Gpu::Done;
+                self.settle_gpu_bench();
+            }
+        }
+    }
+
+    /// `WM_APP_GPU_DEVICE`: switch the window to the hardware device, or stay on WARP if it
+    /// could not be created.
+    fn gpu_device_ready(&mut self) {
+        let Gpu::Pending(rx) = &self.gpu else { return };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(String::new()),
+        };
+        self.gpu = Gpu::Done;
+        match result {
+            Ok((device, ms)) => {
+                if let Some(b) = &mut self.bench {
+                    b.times.gpu_device_ms.get_or_insert(ms);
+                }
+                // The WARP target first: one swap chain per window.
+                self.target = None;
+                self.device = Some(device);
+                invalidate(self.hwnd);
+            }
+            Err(_) => self.settle_gpu_bench(),
+        }
+    }
+
+    fn settle_gpu_bench(&mut self) {
+        if let Some(b) = &mut self.bench {
+            b.gpu_settled = true;
+        }
+        self.finish_bench_if_done();
+    }
+
     fn check_images_done(&mut self) {
         let pending = !self.app.pending_opens().is_empty();
         if let Some(b) = &mut self.bench {
@@ -523,6 +738,7 @@ impl Shell {
     fn finish_bench_if_done(&mut self) {
         let Some(b) = &mut self.bench else { return };
         let done = b.times.first_frame_ms.is_some()
+            && b.gpu_settled
             && (!b.wait_images || (b.times.first_image_ms.is_some() && b.times.full_image_ms.is_some()));
         if !done || b.written {
             return;
@@ -1026,6 +1242,14 @@ fn close_window(hwnd: HWND) {
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // The client area's cursor depends on the tool and the place (spec 05 §7.10); the
+    // borders keep the system's sizing cursors.
+    if msg == WM_SETCURSOR
+        && (lparam.0 & 0xffff) as u32 == HTCLIENT
+        && with_shell(|s| s.show_cursor(true)).is_some()
+    {
+        return LRESULT(1);
+    }
     let mut effect = None;
     let handled = match msg {
         WM_PAINT => {
@@ -1043,6 +1267,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             // Scale first: SetWindowPos below sends WM_SIZE, which lays out with it.
             let dpi = (wparam.0 & 0xffff) as u32;
             with_shell(|s| s.scale = Scale::from_dpi(dpi));
+            set_window_icons(hwnd, dpi);
             // SAFETY: for WM_DPICHANGED, lparam points to the suggested window RECT.
             unsafe {
                 let r = *(lparam.0 as *const RECT);
@@ -1146,11 +1371,13 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
         WM_APP_JOB_DONE => with_shell(|s| s.drain_jobs()).is_some(),
         WM_APP_REQUEST => with_shell(|s| s.drain_requests()).is_some(),
         WM_APP_RENDER_DONE => with_shell(|s| s.drain_renders()).is_some(),
+        WM_APP_GPU_DEVICE => with_shell(|s| s.gpu_device_ready()).is_some(),
         WM_APP_AFTER_FIRST_FRAME => {
             // Step 7.
             sys::com_init_sta();
             with_shell(|s| {
                 s.start_pipe_server();
+                s.start_gpu();
                 // Starts `--script`, which waits for the first frame (see advance_test_run).
                 s.flush();
             });

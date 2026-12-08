@@ -241,6 +241,14 @@ impl App {
         };
         if job.detect && r.is_ok() {
             self.view.show_regions = true;
+            let none = job
+                .doc
+                .and_then(|d| self.session.valid_detection(d))
+                .is_some_and(<[_]>::is_empty);
+            if none && job.origin == Origin::Ui {
+                // Otherwise `D` would seem to do nothing (spec 05 §7.9).
+                self.show_toast("原稿が見つかりませんでした(検出結果 0 件)".to_string(), false);
+            }
         }
         // `finish_job` makes an opened document active.
         let opened = (job.opening.is_some() && r.is_ok())
@@ -270,6 +278,13 @@ impl App {
     fn preview_fit(&self) -> Option<(u32, u32)> {
         let (w, h) = (self.viewport.width.round(), self.viewport.height.round());
         (w >= 1.0 && h >= 1.0).then_some((w as u32, h as u32))
+    }
+
+    /// Whether a `detect_regions` of `doc` is running.
+    fn detecting(&self, doc: DocId) -> bool {
+        self.jobs
+            .values()
+            .any(|j| j.detect && j.doc == Some(doc) && !j.cancel.load(Ordering::Relaxed))
     }
 
     fn cancel_jobs_of(&mut self, doc: DocId) {
@@ -362,9 +377,12 @@ impl App {
         self.viewport = viewport;
         self.scale = scale;
         let margin = scale.px(view::FIT_MARGIN);
+        let keep = scale.px(view::KEEP_VISIBLE);
         for d in &self.session.docs {
             if let Some(v) = self.view.views.get_mut(&d.id) {
                 v.refit(d.state.frame.size, viewport, margin, false);
+                // A smaller window must not leave the image outside it either (spec 05 §5).
+                view::clamp_center(v, viewport, d.state.frame.size, keep);
             }
         }
         self.update_render();
@@ -395,12 +413,14 @@ impl App {
                     }
                     (None, None) => unreachable!("rejected by validate"),
                 }
+                view::clamp_center(v, viewport, canvas, self.scale.px(view::KEEP_VISIBLE));
                 json!({ "zoom": v.zoom })
             }
             Command::NudgeZoom { steps } => {
-                let (id, _) = self.active_canvas()?;
+                let (id, canvas) = self.active_canvas()?;
                 let v = self.view.views.get_mut(&id).expect("synced with the session");
                 set_zoom(v, view::step_zoom(v.zoom, steps));
+                view::clamp_center(v, self.viewport, canvas, self.scale.px(view::KEEP_VISIBLE));
                 json!({ "zoom": v.zoom })
             }
             Command::SetCompare { on } => {

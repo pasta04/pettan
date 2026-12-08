@@ -173,12 +173,15 @@ fn toolbar_buttons_select_tools_and_run_operations() {
 #[test]
 fn shortcuts_of_the_tools() {
     let mut w = Win::new("keys");
+    assert_eq!(w.app.view.tool, Tool::Hand, "the default tool");
     w.key(Key::Char('C'), none());
     assert_eq!(w.app.view.tool, Tool::Crop);
     w.key(Key::Char('S'), none());
     assert_eq!(w.app.view.tool, Tool::Straighten);
     w.key(Key::Char('V'), none());
     assert_eq!(w.app.view.tool, Tool::Move);
+    w.key(Key::Char('H'), none());
+    assert_eq!(w.app.view.tool, Tool::Hand);
     w.key(Key::Char('D'), none());
     assert!(w.app.view.show_regions);
     w.key(Key::Char('D'), none());
@@ -192,7 +195,7 @@ fn shortcuts_of_the_tools() {
     assert_eq!(w.canvas_size(), Size::new(20.0, 40.0));
     w.key(Key::Char('R'), shift());
     assert_eq!(w.canvas_size(), Size::new(40.0, 20.0));
-    w.key(Key::Char('H'), shift());
+    w.key(Key::Char('F'), shift());
     let f = w
         .app
         .session
@@ -332,6 +335,80 @@ fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     assert!((size.width - t.width.round()).abs() < 1e-9 && (size.height - t.height.round()).abs() < 1e-9);
 }
 
+/// Spec 05 §7.10: the cursor shows what a press would do.
+#[test]
+fn cursor_follows_the_tool_and_the_pointer() {
+    use crate::ui::tools::cursor::CursorKind::*;
+    let mut w = Win::new("cursor");
+    w.open(400, 200);
+    w.command(json!({"type": "set_zoom", "value": 1}));
+    let hover = |w: &mut Win, p: Point| {
+        w.app.input(Input::MouseMove { pos: p, mods: none() });
+        w.app.cursor_kind()
+    };
+    let canvas = |w: &Win, x: f64, y: f64| w.screen(Point::new(x, y));
+    let hover_at = |w: &mut Win, x: f64, y: f64| {
+        let p = canvas(w, x, y);
+        hover(w, p)
+    };
+
+    // Hand tool (the default): open hand over the canvas, closed while dragging.
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Hand);
+    w.down(mid, none());
+    assert_eq!(w.app.cursor_kind(), Grabbing);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Left,
+    });
+    assert_eq!(w.app.cursor_kind(), Hand);
+    // The toolbar and the panel keep the arrow.
+    assert_eq!(hover(&mut w, Point::new(20.0, 400.0)), Arrow);
+
+    // Move tool: inside, handles and outside.
+    w.key(Key::Char('V'), none());
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Move);
+    assert_eq!(hover_at(&mut w, 400.0, 100.0), SizeWe);
+    assert_eq!(hover_at(&mut w, 200.0, 0.0), SizeNs);
+    assert_eq!(hover_at(&mut w, 400.0, 200.0), SizeNwse);
+    assert_eq!(hover_at(&mut w, 0.0, 200.0), SizeNesw);
+    assert_eq!(hover_at(&mut w, 500.0, 100.0), Rotate);
+    // Space turns any tool into the hand until released.
+    w.key(Key::Space, none());
+    assert_eq!(w.app.cursor_kind(), Hand);
+    w.app.input(Input::KeyUp { key: Key::Space });
+    assert_eq!(w.app.cursor_kind(), Rotate);
+    // A rotation keeps its cursor wherever the pointer goes.
+    w.down(canvas(&w, 500.0, 100.0), none());
+    assert_eq!(hover(&mut w, mid), Rotate);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Left,
+    });
+    // The middle button pans with any tool.
+    w.app.input(Input::MouseDown {
+        pos: mid,
+        button: MouseButton::Middle,
+        mods: none(),
+    });
+    assert_eq!(w.app.cursor_kind(), Grabbing);
+    w.app.input(Input::MouseUp {
+        pos: mid,
+        button: MouseButton::Middle,
+    });
+
+    // Crop tool: the untouched frame covers the canvas, so outside draws a new one.
+    w.key(Key::Char('C'), none());
+    let mid = canvas(&w, 200.0, 100.0);
+    assert_eq!(hover(&mut w, mid), Move);
+    assert_eq!(hover_at(&mut w, 0.0, 0.0), SizeNwse);
+    assert_eq!(hover_at(&mut w, 450.0, 100.0), Cross);
+    // Straighten tool: a crosshair.
+    w.key(Key::Char('S'), none());
+    assert_eq!(hover(&mut w, mid), Cross);
+}
+
 #[test]
 fn handles_are_grabbed_by_screen_distance() {
     let mut w = Win::new("crop-grab");
@@ -432,6 +509,55 @@ fn regions_are_shown_and_extracted_by_double_click() {
     assert!(w.app.frame_model().tools.regions.is_empty());
     w.app.input(Input::DoubleClick {
         pos: w.screen(Point::new(110.0, 90.0)),
+    });
+    assert_eq!(w.app.session.docs.len(), 2);
+}
+
+/// The hand tool (spec 05 §8.4): a left drag pans and never changes the document; a double
+/// click inside a detected region still extracts it.
+#[test]
+fn hand_tool_pans_and_still_extracts_regions() {
+    let mut w = Win::new("hand");
+    let id = w.open(4000, 2000);
+    assert_eq!(w.app.view.tool, Tool::Hand);
+    w.command(json!({"type": "set_zoom", "value": 1}));
+    let before = w.app.view.views[&id].center;
+    let from = Point::new(600.0, 400.0);
+    w.drag(from, Point::new(640.0, 380.0), none());
+    let after = w.app.view.views[&id].center;
+    assert_eq!(after, Point::new(before.x - 40.0, before.y + 20.0));
+    let doc = w.app.session.doc(id).unwrap();
+    assert!(!doc.history.can_undo(), "nothing moved");
+    assert!(w.app.move_handles().is_none());
+    assert!(w.app.ui.drag.is_none(), "the pan ended with the button");
+
+    // The window sends a press, then the double click.
+    let frame = w.app.session.doc(id).unwrap().state.frame;
+    let region = pettan_core::model::Region {
+        index: 1,
+        rect: RotRect {
+            cx: after.x,
+            cy: after.y,
+            width: 120.0,
+            height: 80.0,
+            angle: 0.0,
+        },
+        confidence: 0.9,
+    };
+    w.app.session.detections.insert(
+        id,
+        pettan_core::model::Detection {
+            frame,
+            regions: vec![region],
+        },
+    );
+    w.command(json!({"type": "set_show_regions", "on": true}));
+    let inside = w.screen(region.rect.center());
+    w.down(inside, none());
+    w.app.input(Input::DoubleClick { pos: inside });
+    w.app.input(Input::MouseUp {
+        pos: inside,
+        button: MouseButton::Left,
     });
     assert_eq!(w.app.session.docs.len(), 2);
 }

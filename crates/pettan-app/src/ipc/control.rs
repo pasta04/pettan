@@ -151,6 +151,7 @@ pub fn format_execute(id: Value, result: Result<CommandOutput, Error>) -> String
 
 fn tool_name(t: Tool) -> &'static str {
     match t {
+        Tool::Hand => "hand",
         Tool::Move => "move",
         Tool::Crop => "crop",
         Tool::Straighten => "straighten",

@@ -1,4 +1,4 @@
-//! Left toolbar (spec 05 §7.3): three tool buttons, a separator and the one-click
+//! Left toolbar (spec 05 §7.3): four tool buttons, a separator and the one-click
 //! operations, each with a tooltip. Layout, hit-testing and the icon shapes are pure; the
 //! icons are drawn as paths through [`Painter`].
 
@@ -34,7 +34,8 @@ pub enum ToolButton {
 }
 
 /// Top to bottom; a separator follows the tools (spec 05 §7.3).
-pub const BUTTONS: [ToolButton; 9] = [
+pub const BUTTONS: [ToolButton; 10] = [
+    ToolButton::Tool(Tool::Hand),
     ToolButton::Tool(Tool::Move),
     ToolButton::Tool(Tool::Crop),
     ToolButton::Tool(Tool::Straighten),
@@ -49,6 +50,7 @@ pub const BUTTONS: [ToolButton; 9] = [
 impl ToolButton {
     pub fn name(self) -> &'static str {
         match self {
+            ToolButton::Tool(Tool::Hand) => "手のひら",
             ToolButton::Tool(Tool::Move) => "移動",
             ToolButton::Tool(Tool::Crop) => "切り抜き",
             ToolButton::Tool(Tool::Straighten) => "水平化",
@@ -64,13 +66,14 @@ impl ToolButton {
     /// The key of spec 05 §7.5.
     pub fn shortcut(self) -> &'static str {
         match self {
+            ToolButton::Tool(Tool::Hand) => "H",
             ToolButton::Tool(Tool::Move) => "V",
             ToolButton::Tool(Tool::Crop) => "C",
             ToolButton::Tool(Tool::Straighten) => "S",
             ToolButton::RotateLeft => "Shift+R",
             ToolButton::RotateRight => "R",
-            ToolButton::FlipHorizontal => "H",
-            ToolButton::FlipVertical => "Shift+H",
+            ToolButton::FlipHorizontal => "F",
+            ToolButton::FlipVertical => "Shift+F",
             ToolButton::AutoExtract => "Ctrl+D",
             ToolButton::AutoStraighten => "Ctrl+L",
         }
@@ -170,7 +173,7 @@ pub struct ToolbarModel {
 impl Default for ToolbarModel {
     fn default() -> Self {
         ToolbarModel {
-            tool: Tool::Move,
+            tool: Tool::Hand,
             has_document: false,
             hover: None,
         }
@@ -243,6 +246,35 @@ fn flip_icon() -> Vec<Stroke> {
     ]
 }
 
+/// An open hand: four fingers, the thumb on the left and the palm.
+fn hand_icon() -> Vec<Stroke> {
+    // A finger from the palm line up to a rounded tip of radius 1.5.
+    let finger = |x: f64, top: f64| {
+        let mut v = vec![(x - 1.5, 12.0)];
+        v.extend(arc(x, top, 1.5, 180.0, 360.0, 8));
+        v.push((x + 1.5, 12.0));
+        Stroke::Line(v)
+    };
+    // The thumb leans out to the left, tip centred on (3.4, 12.8).
+    let mut thumb = vec![(5.9, 18.4)];
+    thumb.extend(arc(3.4, 12.8, 1.2, 145.0, 325.0, 8));
+    thumb.extend([(5.0, 13.0), (5.0, 12.0)]);
+    vec![
+        finger(6.5, 6.0),
+        finger(9.5, 3.5),
+        finger(12.5, 4.0),
+        finger(15.5, 6.5),
+        Stroke::Line(thumb),
+        Stroke::Line(vec![
+            (5.9, 18.4),
+            (8.0, 21.5),
+            (15.0, 21.5),
+            (17.0, 17.0),
+            (17.0, 12.0),
+        ]),
+    ]
+}
+
 fn rotate_right_icon() -> Vec<Stroke> {
     // From the lower left over the top to the right, head pointing down.
     let path = arc(12.0, 13.0, 8.0, 150.0, 355.0, 24);
@@ -266,6 +298,7 @@ fn rotated_square(cx: f64, cy: f64, half: f64, deg: f64) -> Vec<(f64, f64)> {
 /// The icon of each button (spec 05 §7.3 for the tools).
 pub fn icon(b: ToolButton) -> Vec<Stroke> {
     match b {
+        ToolButton::Tool(Tool::Hand) => hand_icon(),
         // Cross of arrows.
         ToolButton::Tool(Tool::Move) => vec![
             Stroke::Line(vec![(12.0, 5.0), (12.0, 19.0)]),
@@ -387,17 +420,17 @@ mod tests {
     fn buttons_are_stacked_with_a_separator_after_the_tools() {
         let tb = Rect::new(0.0, 34.0, 44.0, 842.0);
         let l = ToolbarLayout::compute(tb, Scale(1.0));
-        assert_eq!(l.buttons.len(), 9);
+        assert_eq!(l.buttons.len(), 10);
         assert_eq!(
             l.buttons[0],
-            (ToolButton::Tool(Tool::Move), Rect::new(4.0, 38.0, 36.0, 36.0))
+            (ToolButton::Tool(Tool::Hand), Rect::new(4.0, 38.0, 36.0, 36.0))
         );
         assert_eq!(l.buttons[1].1, Rect::new(4.0, 78.0, 36.0, 36.0));
         let sep = l.separator.unwrap();
         // Between the last tool and the first operation.
-        assert!(sep.y > l.buttons[2].1.bottom() && sep.bottom() < l.buttons[3].1.y);
-        assert_eq!(sep.y, l.buttons[2].1.bottom() + 6.0);
-        assert_eq!(l.buttons[3].1.y, sep.bottom() + 6.0);
+        assert!(sep.y > l.buttons[3].1.bottom() && sep.bottom() < l.buttons[4].1.y);
+        assert_eq!(sep.y, l.buttons[3].1.bottom() + 6.0);
+        assert_eq!(l.buttons[4].1.y, sep.bottom() + 6.0);
         assert!(l.buttons.last().unwrap().1.bottom() <= tb.bottom());
     }
 
@@ -405,7 +438,7 @@ mod tests {
     fn hit_testing_and_short_toolbars() {
         let tb = Rect::new(0.0, 34.0, 44.0, 842.0);
         let l = ToolbarLayout::compute(tb, Scale(1.0));
-        assert_eq!(l.hit(Point::new(20.0, 50.0)), Some(ToolButton::Tool(Tool::Move)));
+        assert_eq!(l.hit(Point::new(20.0, 50.0)), Some(ToolButton::Tool(Tool::Hand)));
         assert_eq!(l.hit(Point::new(20.0, 76.0)), None, "gap between buttons");
         let (b, r) = l.buttons[4];
         assert_eq!(l.hit(r.center()), Some(b));
@@ -416,7 +449,10 @@ mod tests {
         // 150%: buttons scale with the DPI.
         let l = ToolbarLayout::compute(Rect::new(0.0, 51.0, 66.0, 1200.0), Scale(1.5));
         assert_eq!(l.buttons[0].1, Rect::new(6.0, 57.0, 54.0, 54.0));
-        assert_eq!(l.buttons.len(), 9);
+        assert_eq!(l.buttons.len(), 10);
+        // The smallest window (500 DIP high: 442 for the toolbar) still shows every button.
+        let l = ToolbarLayout::compute(Rect::new(0.0, 34.0, 44.0, 442.0), Scale(1.0));
+        assert_eq!(l.buttons.len(), 10);
     }
 
     #[test]
@@ -439,7 +475,9 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(ToolButton::FlipVertical.tooltip(), "上下反転 (Shift+H)");
+        assert_eq!(ToolButton::FlipVertical.tooltip(), "上下反転 (Shift+F)");
+        assert_eq!(ToolButton::Tool(Tool::Hand).tooltip(), "手のひら (H)");
+        assert_eq!(ToolbarModel::default().tool, Tool::Hand);
         assert_eq!(ToolButton::AutoExtract.tooltip(), "自動切り出し (Ctrl+D)");
         let m = ToolbarModel::default();
         assert!(m.enabled(ToolButton::Tool(Tool::Straighten)));

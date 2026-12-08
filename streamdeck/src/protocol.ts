@@ -33,7 +33,7 @@ export interface Adjustments {
 	binarize: Binarize;
 }
 
-export type Tool = "move" | "crop" | "straighten";
+export type Tool = "hand" | "move" | "crop" | "straighten";
 
 export interface ActiveDocument {
 	document_id: number;

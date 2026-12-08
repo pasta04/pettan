@@ -120,7 +120,8 @@ pub trait JobRunner {
 pub type Hook = Arc<dyn Fn() + Send + Sync>;
 
 enum Work {
-    Job(JobTask),
+    // Boxed: a job carries a whole `DocState` snapshot, much larger than the other variants.
+    Job(Box<JobTask>),
     Preview(PreviewTask),
     Image(ImageTask),
 }
@@ -143,6 +144,7 @@ pub struct WorkerPool {
 fn run_work(work: Work, codec: &dyn Codec, previews: &dyn PreviewDecoder) -> Option<JobEvent> {
     match work {
         Work::Job(task) => {
+            let task = *task;
             let result = task.job.run(codec, &task.cancel);
             Some(JobEvent::Done(JobDone { id: task.id, result }))
         }
@@ -231,7 +233,7 @@ impl JobRunner for WorkerPool {
     fn submit(&mut self, task: JobTask) {
         // Sending fails only when every worker has exited, which happens only if the
         // completion receiver was dropped, i.e. the app is shutting down.
-        let _ = self.start().send(Work::Job(task));
+        let _ = self.start().send(Work::Job(Box::new(task)));
     }
 
     fn submit_preview(&mut self, task: PreviewTask) {

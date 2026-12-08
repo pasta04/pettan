@@ -4,8 +4,9 @@ use super::App;
 use crate::renderer::{RenderResult, RenderedView, ViewRender};
 use crate::ui::{CanvasModel, FrameModel, ImageInfo, Layout, Scale, TabItem, TabKey};
 use crate::view::CanvasView;
-use pettan_core::geom::{Rect, Size};
-use pettan_core::model::DocId;
+use pettan_core::command::Tool;
+use pettan_core::geom::{Point, Rect, Size};
+use pettan_core::model::{DocId, DocState, LayerKind};
 use std::sync::Arc;
 
 /// Everything a render depends on; a new request is sent only when this changes.
@@ -44,7 +45,50 @@ impl RenderState {
     }
 }
 
+/// The canvas-space box of everything that can show pixels: the canvas and every visible
+/// image layer (spec 05 §6.3).
+fn content_bounds(state: &DocState) -> Rect {
+    let size = state.frame.size;
+    let to_canvas = state.frame.base_to_canvas();
+    let mut pts = vec![Point::new(0.0, 0.0), Point::new(size.width, size.height)];
+    for l in state.layers.iter().filter(|l| l.visible) {
+        if let LayerKind::Image {
+            pixels, transform, ..
+        } = &l.kind
+        {
+            let (w, h) = (pixels.width as f64, pixels.height as f64);
+            let m = transform.layer_to_base(w, h).then(&to_canvas);
+            for c in [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)] {
+                pts.push(m.apply(Point::new(c.0, c.1)));
+            }
+        }
+    }
+    Rect::bounding(&pts)
+}
+
+/// The render region while the area around the canvas is shown (spec 05 §6.3): the
+/// viewport in canvas pixels, limited to [`content_bounds`] (nothing else has pixels; the
+/// checkerboard shows there) and widened to whole pixels. `None` when nothing is in view.
+fn outside_region(cv: &CanvasView, content: Rect) -> Option<Rect> {
+    if cv.viewport.is_empty() {
+        return None;
+    }
+    let a = cv.to_canvas(Point::new(cv.viewport.x, cv.viewport.y));
+    let b = cv.to_canvas(Point::new(cv.viewport.right(), cv.viewport.bottom()));
+    let x0 = a.x.max(content.x).floor();
+    let y0 = a.y.max(content.y).floor();
+    let x1 = b.x.min(content.right()).ceil();
+    let y1 = b.y.min(content.bottom()).ceil();
+    (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
 impl App {
+    /// The crop and straighten tools show what lies around the canvas: pixels outside it
+    /// and the original extent (spec 05 §6.3, §8.2, §8.3).
+    pub(super) fn shows_outside(&self) -> bool {
+        matches!(self.view.tool, Tool::Crop | Tool::Straighten)
+    }
+
     /// The window's client area changed size or DPI: lays out the window and places the
     /// canvas viewport (spec 05 §6.2 `WM_SIZE`).
     pub fn set_client(&mut self, client: Size, scale: Scale) {
@@ -81,13 +125,18 @@ impl App {
             self.render.settled = true;
             return;
         };
-        let Some(region) = cv.visible_region() else {
+        let doc = self.session.doc(id).expect("active document exists");
+        let region = if self.shows_outside() {
+            outside_region(&cv, content_bounds(&doc.state))
+        } else {
+            cv.visible_region()
+        };
+        let Some(region) = region else {
             // Scrolled out of view: nothing to render, and nothing to wait for.
             self.render.key = None;
             self.render.settled = true;
             return;
         };
-        let doc = self.session.doc(id).expect("active document exists");
         let key = RenderKey {
             doc: id,
             revision: doc.revision,
@@ -210,10 +259,12 @@ impl App {
             Some((cv, v)) => Some(CanvasModel {
                 view: cv,
                 bitmap: Some(cv.rect_to_screen(v.region)),
+                outside: false,
             }),
             None => view.map(|(_, cv)| CanvasModel {
                 view: cv,
                 bitmap: self.shown_image().map(|v| cv.rect_to_screen(v.region)),
+                outside: self.shows_outside(),
             }),
         };
         let tabs = self.tab_items();

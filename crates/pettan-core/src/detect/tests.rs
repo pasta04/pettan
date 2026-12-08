@@ -139,6 +139,9 @@ fn white_paper_on_white_lid() {
     assert!(!regions.is_empty(), "white paper must be found");
     let (da, _, _) = errors(&regions[0].rect, &it.rect);
     assert!(da <= 0.3, "angle error {da}");
+    // The shadow (bottom right) is skipped and the inset frame (4 px in) is not taken for the edge.
+    let off = side_offsets(&regions[0].rect, &it.rect);
+    assert!(off.iter().all(|o| o.abs() <= 1.5), "side offsets {off:.2?}");
 }
 
 #[test]
@@ -302,4 +305,50 @@ fn auto_threshold_between_peaks() {
     let mut a = crate::model::Adjustments::default();
     v.apply(&mut a);
     assert!(a.binarize.enabled);
+}
+
+/// Signed offsets (top, right, bottom, left) of each side of `got` from the same side of `want`,
+/// measured along `want`'s outward normals: positive = outside the true edge.
+fn side_offsets(got: &RotRect, want: &RotRect) -> [f64; 4] {
+    let (s, c) = crate::geom::sin_cos_deg(want.angle);
+    let (u, v) = (Point::new(c, s), Point::new(-s, c));
+    let dot = |p: Point, a: Point| p.x * a.x + p.y * a.y;
+    let corners = got.corners();
+    let wc = want.center();
+    // Distances of the outermost corner of `got` along each outward normal.
+    let extent = |n: Point| corners.iter().map(|p| dot(*p - wc, n)).fold(f64::MIN, f64::max);
+    [
+        extent(v * -1.0) - want.height / 2.0,
+        extent(u) - want.width / 2.0,
+        extent(v) - want.height / 2.0,
+        extent(u * -1.0) - want.width / 2.0,
+    ]
+}
+
+/// Issue #12: a card with a light outer margin and a dark printed frame. The weak step from the
+/// background to the margin is the physical edge, not the strong one from the margin to the frame.
+#[test]
+fn card_with_light_margin_snaps_to_physical_edge() {
+    // Two 63 × 88 mm cards at 300 dpi on an A4 scan, as in the report.
+    let items = [
+        item(700.0, 1000.0, 744.0, 1039.0, -2.9, ItemKind::Card),
+        item(1800.0, 1050.0, 744.0, 1039.0, -0.33, ItemKind::Card),
+    ];
+    let mut failures = Vec::new();
+    for (noise, shadow) in [(0.0, false), (0.0, true), (0.02, true)] {
+        let img = synth_scan(2552, 3508, Bg::Light, &items, noise, shadow, 17);
+        let regions = detect(&doc(img));
+        assert_eq!(regions.len(), 2, "noise {noise}");
+        for (r, it) in regions.iter().zip(&items) {
+            let off = side_offsets(&r.rect, &it.rect);
+            let (da, _, _) = errors(&r.rect, &it.rect);
+            let msg = format!(
+                "noise {noise} shadow {shadow}: side offsets (top, right, bottom, left) {off:.2?}, angle error {da:.3}"
+            );
+            if !(off.iter().all(|o| o.abs() <= 2.0) && da <= 0.15) {
+                failures.push(msg);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

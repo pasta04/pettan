@@ -1288,6 +1288,7 @@ fn run_export(
     codec: &dyn Codec,
     cancel: &AtomicBool,
 ) -> Result<Value> {
+    let dir = export_dir(path)?;
     if !overwrite && path.exists() {
         return Err(file_exists(path));
     }
@@ -1307,18 +1308,18 @@ fn run_export(
         icc: meta.icc.clone(),
         metadata_from: source,
     };
-    let dir = path
-        .parent()
-        .ok_or_else(|| Error::invalid(format!("保存先のフォルダが分かりません: {}", path.display())))?;
     let tmp = dir.join(format!(".{}.pettan-tmp", file_name(path)));
-    let written = codec.encode_file(&buf, &opts, &tmp).and_then(|n| {
-        check_cancel(cancel)?;
-        if !overwrite && path.exists() {
-            return Err(file_exists(path));
-        }
-        std::fs::rename(&tmp, path).map_err(|e| io_error(path, &e))?;
-        Ok(n)
-    });
+    let written = codec
+        .encode_file(&buf, &opts, &tmp)
+        .and_then(|n| {
+            check_cancel(cancel)?;
+            if !overwrite && path.exists() {
+                return Err(file_exists(path));
+            }
+            std::fs::rename(&tmp, path).map_err(|e| io_error(path, &e))?;
+            Ok(n)
+        })
+        .map_err(|e| for_target(e, &tmp, path));
     let bytes = match written {
         Ok(n) => n,
         Err(e) => {
@@ -1334,6 +1335,47 @@ fn run_export(
         "format": format.export_name(),
         "bit_depth": codec.stored_bit_depth(buf.pixel, format),
     }))
+}
+
+/// The folder `path` is written in, which must already exist (spec 02 §7 step 4). Folders are
+/// never created: a mistyped path would otherwise scatter files in new folders.
+fn export_dir(path: &Path) -> Result<&Path> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .ok_or_else(|| {
+            Error::invalid(format!(
+                "書き出し先のフォルダーが分かりません: {}",
+                path.display()
+            ))
+        })?;
+    match std::fs::metadata(dir) {
+        Ok(m) if m.is_dir() => Ok(dir),
+        Ok(_) => Err(Error::io(format!(
+            "書き出し先のフォルダーがファイルになっています: {}。パスを確かめてください",
+            dir.display()
+        ))),
+        Err(_) => Err(Error::io(format!(
+            "書き出し先のフォルダーがありません: {}。フォルダーを作るか、パスを確かめてください",
+            dir.display()
+        ))),
+    }
+}
+
+/// Rewrites a codec error on the temporary file `tmp` so it names the user's `target` instead:
+/// the temporary name is an implementation detail (spec 02 §7 step 4).
+fn for_target(e: Error, tmp: &Path, target: &Path) -> Error {
+    let message = e
+        .message
+        .replace(&tmp.display().to_string(), &target.display().to_string());
+    // `not_found` means a missing document or input file; a write that cannot find its folder
+    // (removed while writing) is an I/O failure.
+    let code = if e.code == ErrorCode::NotFound {
+        ErrorCode::Io
+    } else {
+        e.code
+    };
+    Error::new(code, message)
 }
 
 /// Preview steps of spec 02 §9.

@@ -117,6 +117,8 @@ pub enum ZoomMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tool {
+    /// Pans the view; never changes the document (spec 05 §8.4). The default tool.
+    Hand,
     Move,
     Crop,
     Straighten,
@@ -348,6 +350,16 @@ pub enum Command {
 }
 
 impl Command {
+    /// `detect_regions` with every argument at its default, as MCP fills them in.
+    pub fn detect_regions(document_id: Option<DocId>) -> Command {
+        Command::DetectRegions {
+            document_id,
+            background: Background::default(),
+            min_area_ratio: d_min_area(),
+            max_regions: d_max_regions(),
+        }
+    }
+
     /// Parses a JSON command and checks the "exactly one of" rules (spec 01 §8.3).
     pub fn from_json(v: serde_json::Value) -> Result<Command> {
         let cmd: Command = serde_json::from_value(v)
@@ -521,6 +533,11 @@ mod tests {
             "internal only"
         );
         assert!(Command::from_json(json!({"type": "list_documents"})).is_ok());
+        assert!(matches!(
+            Command::from_json(json!({"type": "set_tool", "tool": "hand"})).unwrap(),
+            Command::SetTool { tool: Tool::Hand }
+        ));
+        assert!(Command::from_json(json!({"type": "set_tool", "tool": "pan"})).is_err());
     }
 
     #[test]

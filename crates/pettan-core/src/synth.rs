@@ -30,7 +30,16 @@ pub enum ItemKind {
     Text,
     /// White paper with a thin inset frame (hard case on a light background).
     White,
+    /// A trading card: a light outer margin (`CARD_MARGIN` px), a dark printed frame
+    /// (`CARD_FRAME` px) and a photo inside. The step from a light background to the margin is
+    /// much weaker than the one from the margin to the frame (issue #12).
+    Card,
 }
+
+/// Width of the light outer margin of `ItemKind::Card`.
+pub const CARD_MARGIN: f64 = 8.0;
+/// Width of the dark printed frame of `ItemKind::Card`, inside the margin.
+pub const CARD_FRAME: f64 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SynthItem {
@@ -117,6 +126,16 @@ pub fn item_color(kind: ItemKind, seed: u64, u: f64, v: f64, w: f64, h: f64) -> 
                 [0.8; 3]
             } else {
                 [0.97, 0.97, 0.96]
+            }
+        }
+        ItemKind::Card => {
+            let d = u.min(w - u).min(v).min(h - v);
+            if d < CARD_MARGIN {
+                [0.88, 0.86, 0.80]
+            } else if d < CARD_MARGIN + CARD_FRAME {
+                [0.16, 0.14, 0.18]
+            } else {
+                photo_color(seed, u, v)
             }
         }
     }

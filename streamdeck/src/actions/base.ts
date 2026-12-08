@@ -31,8 +31,14 @@ export interface KeyHandle<S> extends ActionHandle<S> {
 }
 
 export interface FeedbackPayload {
-	[key: string]: string | number | { value: number } | { enabled: boolean } | FeedbackPayload;
+	[key: string]: string | number | { value: string | number; opacity?: number } | { enabled: boolean } | FeedbackPayload;
 }
+
+/**
+ * Opacity of dial items when not connected or no tab is open (spec 06 §5.2). Layout opacity takes
+ * one decimal only, so this is the nearest step to the keys' 35%.
+ */
+export const DIM_OPACITY = 0.4;
 
 export interface DialHandle<S> extends ActionHandle<S> {
 	setFeedback(payload: FeedbackPayload): Promise<void>;
@@ -133,13 +139,20 @@ export abstract class PettanAction<S extends Settings> extends SingletonAction<S
 		await (action as KeyHandle<S>).setImage(image);
 	}
 
-	/** Sets the dial feedback unless it is the same as the last one. */
-	protected async drawDial(action: ActionHandle<S>, payload: FeedbackPayload): Promise<void> {
+	/**
+	 * Sets the dial feedback unless it is the same as the last one. Every item carries an explicit
+	 * opacity: dimmed when not connected or no tab is open, like the keys (spec 06 §5.2). It is
+	 * always sent because `setFeedback` keeps the previous opacity of items it does not mention.
+	 */
+	protected async drawDial(action: ActionHandle<S>, payload: Record<string, string | number>): Promise<void> {
 		if (!action.isDial()) return;
-		const key = JSON.stringify(payload);
+		const opacity = this.active() === null ? DIM_OPACITY : 1;
+		const feedback: FeedbackPayload = {};
+		for (const [k, v] of Object.entries(payload)) feedback[k] = { value: v, opacity };
+		const key = JSON.stringify(feedback);
 		if (this.lastOutput.get(action.id) === key) return;
 		this.lastOutput.set(action.id, key);
-		await (action as DialHandle<S>).setFeedback(payload);
+		await (action as DialHandle<S>).setFeedback(feedback);
 	}
 
 	/** The active document, or null when not connected or no tab is open. */

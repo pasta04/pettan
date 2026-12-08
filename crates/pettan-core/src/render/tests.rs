@@ -169,6 +169,27 @@ fn outside_canvas_is_transparent() {
 }
 
 #[test]
+fn outside_a_cropped_canvas_shows_layer_pixels() {
+    // Spec 02 §1: the renderer does not clip to the frame. Around a 2 × 2 crop of an 8 × 8
+    // image, the rest of the image is drawn; beyond the image it is transparent (spec 05 §6.3).
+    let img = Image::new(8, 8, PixelFormat::Gray8, vec![200; 64]).unwrap();
+    let s = crate::ops::crop_rect(&state_of(img), &Rect::new(3.0, 3.0, 2.0, 2.0)).unwrap();
+    let req = RenderRequest {
+        region: Rect::new(-5.0, -5.0, 12.0, 12.0),
+        scale: 1.0,
+        quality: Quality::Final,
+        adjustments: true,
+        out: OutFormat::Rgba8,
+    };
+    let out = render(&s, &req, &no_cancel()).unwrap();
+    // Output (x, y) is canvas (x − 5, y − 5) = image (x − 2, y − 2).
+    assert_eq!([out.sample(2, 2, 0), out.sample(2, 2, 3)], [200, 255]);
+    assert_eq!([out.sample(9, 9, 0), out.sample(9, 9, 3)], [200, 255]);
+    assert_eq!(out.sample(1, 5, 3), 0);
+    assert_eq!(out.sample(10, 5, 3), 0);
+}
+
+#[test]
 fn rotation_accuracy_on_smooth_texture() {
     // Spec 02 §10: rotate, bake into a new image, rotate back; compare the central area.
     let src = crate::synth_texture_for_tests(240, 180);

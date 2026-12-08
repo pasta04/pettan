@@ -6,7 +6,8 @@
 /// DLLs that `pettan.exe` imports but does not call before `main` reaches the window
 /// (spec 05 §2.3, DESIGN §9). Without delay loading, the loader maps and initialises all of
 /// them before `main`; a second instance (spec 05 §2.2) never needs any of them.
-/// - `dwmapi`: step 3 (dark title bar); `d2d1`, `dwrite`: the first `WM_PAINT` (step 6).
+/// - `dwmapi`: step 3 (dark title bar); `d2d1`, `dwrite`, `d3d11`: the first `WM_PAINT`
+///   (step 6). `dxgi` is reached through the device's interfaces, not imported.
 /// - `ole32`, `oleaut32`: COM on the workers (in parallel with the UI thread) and after the
 ///   first frame (step 7); `oleaut32` also holds the error info `windows::core::Error` reads.
 /// - `shell32`: drag and drop after the first frame, dialogs.
@@ -14,9 +15,10 @@
 ///   Loaded on that call, it is version 6 through the manifest's dependency.
 ///
 /// Only functions are imported from these (no data), which delay loading requires.
-const DELAY_LOAD: [&str; 7] = [
+const DELAY_LOAD: [&str; 8] = [
     "comctl32.dll",
     "d2d1.dll",
+    "d3d11.dll",
     "dwrite.dll",
     "dwmapi.dll",
     "ole32.dll",

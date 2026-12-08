@@ -8,7 +8,7 @@ import { AdjustResetAction } from "../src/actions/adjust-reset";
 import { AdjustSetAction } from "../src/actions/adjust-set";
 import { AngleDialAction } from "../src/actions/angle-dial";
 import { AutoAction } from "../src/actions/auto";
-import type { ClientLike, FeedbackPayload } from "../src/actions/base";
+import { DIM_OPACITY, type ClientLike, type FeedbackPayload } from "../src/actions/base";
 import { CloseAction } from "../src/actions/close";
 import { CompareAction } from "../src/actions/compare";
 import { ExportAction } from "../src/actions/export";
@@ -124,6 +124,11 @@ beforeEach(() => {
 });
 const asClient = (): ClientLike => client as unknown as ClientLike;
 const flush = () => new Promise((r) => setImmediate(r));
+
+/** Dial feedback as drawDial sends it: every item with an explicit opacity (spec 06 §5.2). */
+function fb(payload: Record<string, string | number>, opacity = 1): FeedbackPayload {
+	return Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, { value: v, opacity }]));
+}
 
 describe("key actions (spec 06 §4.1)", () => {
 	it("adjust nudges by the step converted to internal units", async () => {
@@ -259,6 +264,8 @@ describe("key actions (spec 06 §4.1)", () => {
 		await new CloseAction(asClient()).onKeyDown(ev(key, {}));
 		await new ZoomAction(asClient()).onKeyDown(ev(key, { mode: "out" }));
 		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "crop" }));
+		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "hand" }));
+		await new ToolAction(asClient()).onKeyDown(ev(key, { tool: "pan" }));
 		expect(client.commands).toEqual([
 			{ type: "flip", axis: "vertical" },
 			{ type: "redo" },
@@ -267,6 +274,9 @@ describe("key actions (spec 06 §4.1)", () => {
 			{ type: "close_document" },
 			{ type: "set_zoom", mode: "out" },
 			{ type: "set_tool", tool: "crop" },
+			{ type: "set_tool", tool: "hand" },
+			// Unknown values fall back to the default.
+			{ type: "set_tool", tool: "move" },
 		]);
 	});
 
@@ -438,10 +448,10 @@ describe("dial actions (spec 06 §4.2, §5.2)", () => {
 		const dial = new FakeAction("d1", "dial");
 		client.setActive({ adjustments: { ...DEFAULT_ADJUSTMENTS, contrast: 50 } });
 		await a.onWillAppear(ev(dial, { param: "contrast" }));
-		expect(dial.feedback.at(-1)).toEqual({ title: "コントラスト", value: "50", indicator: 75 });
+		expect(dial.feedback.at(-1)).toEqual(fb({ title: "コントラスト", value: "50", indicator: 75 }));
 		client.disconnect();
 		await flush();
-		expect(dial.feedback.at(-1)).toEqual({ title: "コントラスト", value: "—", indicator: 0 });
+		expect(dial.feedback.at(-1)).toEqual(fb({ title: "コントラスト", value: "—", indicator: 0 }, DIM_OPACITY));
 	});
 
 	it("angle-dial nudges, resets and straightens", async () => {
@@ -449,7 +459,7 @@ describe("dial actions (spec 06 §4.2, §5.2)", () => {
 		const dial = new FakeAction("d1", "dial");
 		client.setActive({ angle: -1.3 });
 		await a.onWillAppear(ev(dial, {}));
-		expect(dial.feedback.at(-1)).toEqual({ title: "角度", value: "-1.30°", indicator: ((-1.3 + 45) / 90) * 100 });
+		expect(dial.feedback.at(-1)).toEqual(fb({ title: "角度", value: "-1.30°", indicator: ((-1.3 + 45) / 90) * 100 }));
 		await a.onDialRotate(ev(dial, {}, { ticks: -2 }));
 		await a.onDialDown(ev(dial, {}));
 		await a.onTouchTap(ev(dial, {}));
@@ -465,7 +475,7 @@ describe("dial actions (spec 06 §4.2, §5.2)", () => {
 		const dial = new FakeAction("d1", "dial");
 		client.setActive({ zoom: 0.25 });
 		await a.onWillAppear(ev(dial, {}));
-		expect(dial.feedback.at(-1)).toMatchObject({ title: "ズーム", value: "25%" });
+		expect(dial.feedback.at(-1)).toMatchObject(fb({ title: "ズーム", value: "25%" }));
 		await a.onDialRotate(ev(dial, {}, { ticks: 2 }));
 		await a.onDialDown(ev(dial, {}));
 		await a.onTouchTap(ev(dial, {}));
@@ -480,7 +490,7 @@ describe("dial actions (spec 06 §4.2, §5.2)", () => {
 		const a = new TabDialAction(asClient());
 		const dial = new FakeAction("d1", "dial");
 		await a.onWillAppear(ev(dial, {}));
-		expect(dial.feedback.at(-1)).toEqual({ title: "タブ", value: "scan.jpg" });
+		expect(dial.feedback.at(-1)).toEqual(fb({ title: "タブ", value: "scan.jpg" }));
 		let inFlight = 0;
 		let maxInFlight = 0;
 		client.execute.mockImplementation(async (command: Command) => {

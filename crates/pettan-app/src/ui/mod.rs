@@ -6,6 +6,7 @@
 
 pub mod actions;
 pub mod canvas;
+pub mod cursor_image;
 pub mod input;
 pub mod menu;
 pub mod overlay;
@@ -467,6 +468,43 @@ mod tests {
     }
 
     #[test]
+    fn outside_mode_fills_the_viewport_with_checkerboard() {
+        // Crop and straighten tools (spec 05 §6.3): the checkerboard covers the whole viewport,
+        // not just the canvas, so areas without pixels read as transparent.
+        use crate::view::{CanvasView, ViewState};
+        let l = Layout::compute(Size::new(1400.0, 900.0), Scale(1.0));
+        let v = ViewState {
+            zoom: 1.0,
+            center: Point::new(50.0, 50.0),
+            fit: false,
+        };
+        let view = CanvasView::new(l.canvas, Size::new(100.0, 100.0), &v);
+        let dest = view.rect_to_screen(Rect::new(-200.0, -200.0, 500.0, 500.0));
+        let mut model = FrameModel {
+            canvas: Some(CanvasModel {
+                view,
+                bitmap: Some(dest),
+                outside: true,
+            }),
+            ..FrameModel::default()
+        };
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        assert!(rec.fills.contains(&(l.canvas, theme::CHECKER_DARK)));
+        assert_eq!(rec.bitmaps, vec![(dest, false)]);
+        assert_eq!(rec.clips, 0);
+        // Without it, only the canvas gets the checkerboard.
+        model.canvas.as_mut().unwrap().outside = false;
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        assert!(rec
+            .fills
+            .contains(&(view.canvas_on_screen(), theme::CHECKER_DARK)));
+        assert!(!rec.fills.contains(&(l.canvas, theme::CHECKER_DARK)));
+        assert_eq!(rec.clips, 0);
+    }
+
+    #[test]
     fn paints_the_canvas_with_checkerboard_and_bitmap() {
         use crate::view::{CanvasView, ViewState};
         let l = Layout::compute(Size::new(1400.0, 900.0), Scale(1.0));
@@ -481,6 +519,7 @@ mod tests {
             canvas: Some(CanvasModel {
                 view,
                 bitmap: Some(dest),
+                outside: false,
             }),
             ..FrameModel::default()
         };
