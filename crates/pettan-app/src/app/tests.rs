@@ -443,7 +443,7 @@ fn crop_and_straighten_tools_render_around_the_canvas() {
     assert!(o.extent[2].dist(Point::new(900.0, 700.0)) < 1e-9);
     // Dragging the crop frame changes no render input: no new request.
     h.app.tool_mouse_down(Point::new(600.0, 400.0), mods());
-    h.app.tool_mouse_move(Point::new(560.0, 380.0));
+    h.app.tool_mouse_move(Point::new(560.0, 380.0), None);
     assert!(renders.take().is_empty());
     h.app.tool_cancel_drag();
 

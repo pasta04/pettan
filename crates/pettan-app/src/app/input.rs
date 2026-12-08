@@ -172,7 +172,7 @@ impl App {
             self.panel_hover(Some(pos));
         }
         self.toolbar_hover(Some(pos));
-        self.tool_mouse_move(pos);
+        self.tool_mouse_move(pos, Some(mods));
         // The status bar shows the canvas pixel under the pointer.
         let cell = |p: Option<Point>| {
             self.canvas_view()

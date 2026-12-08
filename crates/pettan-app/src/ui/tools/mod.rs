@@ -16,6 +16,30 @@ use pettan_core::command::Tool;
 use pettan_core::geom::{Point, RotRect, Size};
 use pettan_core::model::Region;
 
+/// `Shift` while dragging something to move it (spec 05 §8.1, §8.2): keeps only the part of the
+/// displacement `d` (screen-aligned: window or canvas pixels) along the nearest of the
+/// horizontal, vertical and 45-degree directions, with the boundaries at 22.5 degrees between
+/// them. The object then moves on a straight line through where the drag started.
+pub fn constrain_move(d: Point) -> Point {
+    if d.x == 0.0 && d.y == 0.0 {
+        return d;
+    }
+    // Octant of the drag direction; unnormalised unit steps keep the axes exact.
+    let k = (d.y.atan2(d.x) / std::f64::consts::FRAC_PI_4).round() as i64;
+    let (ux, uy) = match k.rem_euclid(8) {
+        0 => (1.0, 0.0),
+        1 => (1.0, 1.0),
+        2 => (0.0, 1.0),
+        3 => (-1.0, 1.0),
+        4 => (-1.0, 0.0),
+        5 => (-1.0, -1.0),
+        6 => (0.0, -1.0),
+        _ => (1.0, -1.0),
+    };
+    let t = (d.x * ux + d.y * uy) / (ux * ux + uy * uy);
+    Point::new(t * ux, t * uy)
+}
+
 /// What the toolbar and the tools show in a frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ToolsModel {
@@ -157,6 +181,27 @@ pub fn paint_overlays(p: &mut dyn Painter, cv: &CanvasView, m: &ToolsModel, scal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_drags_keep_to_horizontal_vertical_or_diagonal_lines() {
+        let c = |x, y| constrain_move(Point::new(x, y));
+        // Mostly sideways: horizontal, the small vertical part dropped.
+        assert_eq!(c(30.0, 4.0), Point::new(30.0, 0.0));
+        assert_eq!(c(-30.0, 4.0), Point::new(-30.0, 0.0));
+        assert_eq!(c(3.0, -40.0), Point::new(0.0, -40.0));
+        assert_eq!(c(-3.0, 40.0), Point::new(0.0, 40.0));
+        // Near 45 degrees: the diagonal, with the projected length.
+        assert_eq!(c(30.0, 20.0), Point::new(25.0, 25.0));
+        assert_eq!(c(-30.0, 20.0), Point::new(-25.0, 25.0));
+        assert_eq!(c(20.0, -30.0), Point::new(25.0, -25.0));
+        // The boundaries are at 22.5 degrees.
+        let (s, co) = 22.4f64.to_radians().sin_cos();
+        assert_eq!(c(100.0 * co, 100.0 * s).y, 0.0);
+        let (s, co) = 22.6f64.to_radians().sin_cos();
+        let p = c(100.0 * co, 100.0 * s);
+        assert_eq!(p.x, p.y);
+        assert_eq!(c(0.0, 0.0), Point::new(0.0, 0.0));
+    }
 
     const NONE: Modifiers = Modifiers {
         ctrl: false,

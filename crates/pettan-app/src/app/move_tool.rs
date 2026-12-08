@@ -4,6 +4,7 @@
 
 use super::{App, Request};
 use crate::ui::input::{Key, Modifiers};
+use crate::ui::tools::constrain_move;
 use crate::ui::tools::move_tool::{self, LayerBox, MoveHit};
 use pettan_core::command::{Command, Tool};
 use pettan_core::geom::Point;
@@ -26,6 +27,9 @@ pub struct MoveDrag {
     pub grab: MoveGrab,
     /// Where the press was, in base space.
     pub start: Point,
+    /// Where the press was, in canvas pixels: `Shift` constrains the move in this
+    /// screen-aligned space, whatever the frame's rotation (spec 05 §8.1).
+    pub start_canvas: Point,
     /// The layer when the press started.
     pub layer_box: LayerBox,
 }
@@ -101,6 +105,7 @@ impl App {
             MoveHit::Outside => MoveGrab::Rotate,
         };
         let start = self.screen_to_base(pos)?;
+        let start_canvas = self.canvas_view()?.1.to_canvas(pos);
         self.dispatch(Request::new(
             Command::BeginGesture {
                 document_id: Some(doc),
@@ -112,6 +117,7 @@ impl App {
             layer,
             grab,
             start,
+            start_canvas,
             layer_box,
         })
     }
@@ -121,7 +127,15 @@ impl App {
             return;
         }
         let Some(q) = self.screen_to_base(pos) else { return };
+        // `mods` is the state at this mouse move, so Shift pressed or released mid-drag
+        // takes effect at once (spec 05 §8.1).
         let t = match d.grab {
+            MoveGrab::Translate if mods.shift => {
+                let Some(q) = self.constrained_base(d, pos) else {
+                    return;
+                };
+                move_tool::moved(&d.layer_box.transform, q - d.start)
+            }
             MoveGrab::Translate => move_tool::moved(&d.layer_box.transform, q - d.start),
             MoveGrab::Handle(i) => move_tool::scaled(&d.layer_box, i, q, mods.shift),
             MoveGrab::Rotate => move_tool::rotated(&d.layer_box, d.start, q, mods.shift),
@@ -130,6 +144,15 @@ impl App {
         if current != Some(t) {
             self.dispatch(Request::new(transform_command(d.layer, &t), Origin::Ui));
         }
+    }
+
+    /// The pointer moved onto the horizontal, vertical or diagonal line through the press
+    /// (`constrain_move`, in canvas pixels), in base space.
+    fn constrained_base(&self, d: &MoveDrag, pos: Point) -> Option<Point> {
+        let (id, cv) = self.canvas_view()?;
+        let frame = self.session.doc(id)?.state.frame;
+        let c = d.start_canvas + constrain_move(cv.to_canvas(pos) - d.start_canvas);
+        Some(frame.canvas_to_base().apply(c))
     }
 
     pub(super) fn move_release(&mut self, d: &MoveDrag) {

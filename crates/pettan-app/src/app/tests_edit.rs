@@ -509,6 +509,50 @@ fn move_tool_drags_scales_and_nudges_the_selected_image_layer() {
 }
 
 #[test]
+fn shift_keeps_a_move_tool_drag_on_a_straight_line() {
+    let (mut h, _r, id) = editor("edit-move-shift");
+    h.send(json!({"type": "set_tool", "tool": "move"}), Origin::Ui);
+    let offset = |h: &Harness| match h.app.session.doc(id).unwrap().state.layers[0].kind {
+        LayerKind::Image { transform, .. } => (transform.tx, transform.ty),
+        LayerKind::Adjustment { .. } => unreachable!(),
+    };
+    let handles = h.app.move_handles().unwrap();
+    let inside = Point::new(
+        (handles[0].x + handles[4].x) / 2.0,
+        (handles[0].y + handles[4].y) / 2.0,
+    );
+    let at = |dx: f64, dy: f64| Point::new(inside.x + dx, inside.y + dy);
+    press(&mut h, inside);
+    // Mostly sideways with Shift: horizontal only.
+    move_to(&mut h, at(30.0, 4.0), shift());
+    assert_eq!(offset(&h), (30.0, 0.0));
+    // Shift released mid-drag: free again; pressed again: back on the line, now diagonal.
+    move_to(&mut h, at(30.0, 24.0), mods());
+    assert_eq!(offset(&h), (30.0, 24.0));
+    move_to(&mut h, at(30.0, 24.0), shift());
+    assert_eq!(offset(&h), (27.0, 27.0));
+    release(&mut h, at(30.0, 24.0));
+    key_down(&mut h, Key::Char('Z'), ctrl());
+    assert_eq!(offset(&h), (0.0, 0.0), "still one undo step");
+
+    // After a quarter turn the base axes are swapped; the line still follows the screen.
+    h.send(json!({"type": "rotate_90", "direction": "cw"}), Origin::Ui);
+    paint(&mut h);
+    let handles = h.app.move_handles().unwrap();
+    let inside = Point::new(
+        (handles[0].x + handles[4].x) / 2.0,
+        (handles[0].y + handles[4].y) / 2.0,
+    );
+    let before = h.app.move_handles().unwrap();
+    press(&mut h, inside);
+    move_to(&mut h, Point::new(inside.x + 3.0, inside.y + 40.0), shift());
+    release(&mut h, Point::new(inside.x + 3.0, inside.y + 40.0));
+    let after = h.app.move_handles().unwrap();
+    let (dx, dy) = (after[0].x - before[0].x, after[0].y - before[0].y);
+    assert!(dx.abs() < 1e-9 && (dy - 40.0).abs() < 1e-9, "{dx}, {dy}");
+}
+
+#[test]
 fn copy_renders_on_a_worker_and_paste_makes_a_tab_or_a_layer() {
     let (mut h, _r, id) = editor("edit-clip");
     key_down(&mut h, Key::Char('C'), ctrl());
