@@ -14,6 +14,6 @@ if [ -f crates/pettan-core/examples/dump_params.rs ] && [ -d streamdeck ]; then
 fi
 
 if [ -f streamdeck/package.json ]; then
-  (cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build)
+  (cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build && npm run validate)
 fi
 echo "all checks passed"

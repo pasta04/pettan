@@ -28,6 +28,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D warnings
+      - name: params.generated.json is up to date
+        run: |
+          cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
+          git diff --exit-code streamdeck/src/params.generated.json
 
   windows:
     runs-on: windows-latest
@@ -43,3 +47,22 @@ jobs:
           path: |
             target/release/pettan.exe
             target/release/pettan-mcp.exe
+
+  streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: streamdeck/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run validate

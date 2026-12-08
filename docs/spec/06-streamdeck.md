@@ -1,34 +1,41 @@
 # 06. Stream Deck プラグイン (`streamdeck/`)
 
-> **要確認**: この文書の SDK に関する記述(マニフェストの項目名、クラス名、CLI のコマンド)は、
-> Stream Deck SDK(Node.js 版、`@elgato/streamdeck`)の理解に基づく。実装の最初に
-> `npx @elgato/cli create` でひな形を作り、**ひな形と公式ドキュメント(docs.elgato.com)を正として**この文書との差を直す。
+> **確認済み(T6-1)**: SDK に関する記述(マニフェストの項目名、クラス名、CLI のコマンド)は、
+> `@elgato/cli` 1.10.6 のひな形(`npx @elgato/cli create` が使うもの)と、`@elgato/streamdeck` 3.0.7 に同梱の
+> 公式ドキュメント(`node_modules/@elgato/streamdeck/docs/`)に合わせてある。SDK を上げるときは、同梱の
+> `docs/upgrading/` を読んでこの文書を直す。
 > アクションの一覧、設定項目、本体との通信(§3)、表示の規則(§5)は pettan 側の仕様であり、変えない。
 
 ## 1. 構成
 
 ```
 streamdeck/
-├─ package.json            # scripts: build, watch, lint, typecheck, test, validate, pack
+├─ package.json            # scripts: build, watch, lint, typecheck, test, icons, validate, pack
 ├─ tsconfig.json
 ├─ rollup.config.mjs       # src/plugin.ts → com.pasta04.pettan.sdPlugin/bin/plugin.js
+├─ eslint.config.mjs、vitest.config.mjs
+├─ scripts/icons.mjs       # src/icons.ts から imgs/ のファイルを書き出す(§5.3)
 ├─ src/
 │  ├─ plugin.ts            # アクションの登録、接続の開始
 │  ├─ pettan-client.ts     # パイプ接続、JSON-RPC、再接続、状態の購読(§3)
+│  ├─ protocol.ts          # State、Command などコントロール API の型(04 §5)
 │  ├─ params.ts            # params.generated.json の読み込みと表示名(§4.3)
 │  ├─ render.ts            # キー画像(SVG)の生成(§5)
-│  └─ actions/             # アクションごとに 1 ファイル
-├─ test/                   # vitest。pettan-client と params、render の単体テスト
+│  ├─ icons.ts             # 線画アイコンの定義(§5.3)
+│  └─ actions/             # アクションごとに 1 ファイル(共通部分は base.ts、adjust-common.ts)
+├─ test/                   # vitest(§7)
 └─ com.pasta04.pettan.sdPlugin/
    ├─ manifest.json
-   ├─ imgs/                # アイコン(SVG)
-   ├─ layouts/             # ダイヤル用のレイアウト(必要なら)
-   └─ ui/                  # プロパティインスペクター(HTML。sdpi-components を使う)
+   ├─ imgs/                # アイコン(SVG。プラグインのアイコンだけ PNG も)
+   └─ ui/                  # プロパティインスペクター(HTML。同梱の sdpi-components v4 を使う)
 ```
 
-- 言語: TypeScript(strict)。ランタイムは Stream Deck 同梱の Node.js 20。
-- 依存: `@elgato/streamdeck` のみ(実行時)。開発時: `@elgato/cli`、`rollup`、`typescript`、`vitest`、`eslint`。
-- プラグイン UUID: `com.pasta04.pettan`。対応 OS: Windows 10 以降のみ。Stream Deck 6.5 以降。
+- 言語: TypeScript(strict)。ランタイムは Stream Deck 同梱の Node.js 24(Stream Deck 7.1 以降が同梱する)。
+- 依存: `@elgato/streamdeck`(3.x)のみ(実行時)。開発時: `@elgato/cli`、`rollup` とそのプラグイン
+  (ひな形のものに加えて JSON を読むための `@rollup/plugin-json`)、`typescript`、`vitest`、`eslint`(`typescript-eslint`)。
+  `vitest` 5 が Node.js 22.12 以降を要するので、開発と CI の Node.js も 24 にそろえる。
+- プラグイン UUID: `com.pasta04.pettan`。対応 OS: Windows 10 以降のみ。Stream Deck 7.1 以降
+  (SDK 3.x の設定イベントの扱いが 7.1 の機能を前提にするため。`docs/upgrading/v3.mdx`)。
 - バージョンは `manifest.json` の `Version`(4 桁、`0.1.0.0`)。先頭 3 桁を `Cargo.toml` のワークスペースの版と一致させる。
 
 ## 2. マニフェストの要点
@@ -41,18 +48,22 @@ streamdeck/
   "Description": "pettan 画像編集ソフトを操作する",
   "Category": "pettan",
   "Version": "0.1.0.0",
-  "SDKVersion": 2,
+  "SDKVersion": 3,
   "CodePath": "bin/plugin.js",
-  "Nodejs": { "Version": "20", "Debug": "enabled" },
-  "Software": { "MinimumVersion": "6.5" },
+  "Nodejs": { "Version": "24", "Debug": "enabled" },
+  "Software": { "MinimumVersion": "7.1" },
   "OS": [{ "Platform": "windows", "MinimumVersion": "10" }],
-  "Icon": "imgs/plugin/icon",              // 要確認: プラグインとカテゴリのアイコンは PNG が必要な場合がある(validate の結果に従う)
-  "CategoryIcon": "imgs/plugin/category",
+  "Icon": "imgs/plugin/icon",              // PNG が必須(256 × 256 と @2x の 512 × 512)
+  "CategoryIcon": "imgs/plugin/category",  // SVG 可(単色の白、透明の背景)
   "Actions": [ /* §4 */ ]
 }
 ```
 
 キーのアクションは `"Controllers": ["Keypad"]`、ダイヤルは `["Encoder"]`、両対応は両方を書く。
+ダイヤルは `"Encoder": { "layout": "$B1" }`(`tab-dial` は `"$A1"`)と `TriggerDescription` を書く。
+キー画像に値を描くアクション(`adjust`、`adjust-set`、`adjust-reset`、`zoom`)は、利用者のタイトルと重ならないよう
+`States[0].ShowTitle` を `false` にする。設定項目のないアクション(`close`、`zoom-dial`、`tab-dial`)には
+プロパティインスペクターを置かない。
 
 ## 3. 本体との通信 (`pettan-client.ts`)
 
@@ -73,6 +84,8 @@ export class PettanClient extends EventEmitter {
   `ok` を確認してから `subscribe` を呼ぶ。
 - 受信: `\n` で行に分け、JSON として解釈する。`id` があれば保留中の要求を解決し、`method == "state"` なら `state` を更新してイベントを出す。
 - 再接続: 切断または接続失敗から 2 秒後に再試行する(本体が起動していない間は静かに繰り返す。ログは最初の 1 回だけ)。
+  ハンドシェイクの応答が 10 秒来なければ切って再試行する。
+- 切断したら、保留中の要求をすべて失敗させ、`state` を `null` にしてイベントを出す。
 - **プラグインは本体を起動しない**(キーを押しただけでアプリが立ち上がるのは意図しない動作になりうるため)。
   例外は「pettan を起動」アクション(§4)。
 - 要求のタイムアウトは 10 秒(`export_quick` と自動系は 120 秒)。
@@ -104,13 +117,16 @@ UUID は `com.pasta04.pettan.<下の名前>`。設定はプロパティインス
 - `set_adjustments` と `reset_adjustments` に渡すとき、ドット付きの名前(`binarize.threshold`)は入れ子のオブジェクト
   (`{binarize: {threshold: …}}`)に直す。`nudge_adjustment` と `reset_adjustments.params` はドット付きの文字列のまま渡す。
 - `adjust` を**長押し**している間は、400 ms 後から 80 ms ごとに繰り返す。
-- 成功時: `auto`、`export` は `showOk()`。失敗時は全アクションで `showAlert()`。未接続時に押されたら `showAlert()`。
+- 成功時: `auto`、`export` は `showOk()`。失敗時は全アクションで `showAlert()`。未接続時に押されたら `showAlert()`
+  (`tab-dial` は目盛りの数にかかわらず 1 回)。`compare(hold)` の keyUp は、未接続なら何もしない。
+- `launch` は、接続中なら起動済みとみなして何もしない。`path` が空、または起動に失敗したら `showAlert()`。
+- `export` の `quality` は 1〜100 に丸めてから送る(本体は範囲外を丸めずにエラーにするため)。
 
 ### 4.2 ダイヤル(Stream Deck +)
 
 | 名前 | 表示名 | 設定 | 回転 | 押し込み | タッチ |
 |------|--------|------|------|----------|--------|
-| `adjust-dial` | 調整ダイヤル | `param`、`step`(1 目盛りあたり。既定は §4.3 の刻み) | `nudge_adjustment {param, delta: ticks × step}` | そのパラメータをリセット | 同じ(リセット) |
+| `adjust-dial` | 調整ダイヤル | `param`、`step`(1 目盛りあたり、表示値。既定は §4.3 の刻み。`param` を変えたら既定に置き換える) | `nudge_adjustment {param, delta: ticks × step}` | そのパラメータをリセット | 同じ(リセット) |
 | `angle-dial` | 角度ダイヤル | `step`(既定 0.1 度) | `nudge_angle {delta: ticks × step}` | `reset_angle`(微小角を 0 に戻す) | `auto_straighten` |
 | `zoom-dial` | ズームダイヤル | — | `nudge_zoom {steps: ticks}` | `set_zoom {mode: "fit"}` | `set_zoom {mode: "actual"}` |
 | `tab-dial` | タブダイヤル | — | `switch_tab`(`ticks` の回数だけ) | — | — |
@@ -165,14 +181,16 @@ TypeScript 側が持つのは表示名だけ。
 
 | 状態 | 表示 |
 |------|------|
-| 未接続、またはタブが無い | アイコンを 35% の不透明度で描く。タイトルなし |
-| `adjust` / `adjust-set` / `adjust-reset` | アイコン(小)+ パラメータの現在値(大きな数字)。既定値でなければ数字をアクセント色 `#4c9aff` に |
-| `toggle`、`compare(toggle)`、`tool` | 有効なときアクセント色の背景 |
+| 未接続、またはタブが無い | アイコンを 35% の不透明度で描く。タイトルなし(`launch` は例外で、常に通常の不透明度) |
+| `adjust` / `adjust-set` / `adjust-reset` | アイコン(小)+ パラメータの現在値(大きな数字)。既定値でなければ数字をアクセント色 `#4c9aff` に。`adjust-reset` の「すべて」は値を持たないので固定のアイコン |
+| `toggle`、`compare(toggle)`、`tool` | 有効なときアクセント色の背景(`binarize.method` は `adaptive` のとき有効とみなす) |
 | `history` | `can_undo` / `can_redo` が偽なら 35% |
 | `zoom` | `mode` が `fit`/`actual` のとき、現在の倍率(%)を小さく表示 |
 | その他 | 固定のアイコン |
 
-- 値の書式は §4.3 の桁。正の値には `+` を付けない。
+- 値の書式は §4.3 の桁。正の値には `+` を付けない。「既定値でない」は、この書式で表した文字列どうしで比べる。
+- 向きを持つアクション(`rotate` の負の角度、`history` の `redo`、`tab` の `prev`、`zoom` の `in` / `out`)は、
+  設定に応じたアイコンの変種を使う(§5.3)。
 - 同じ内容の `setImage` を繰り返さない(直前に設定した文字列と比べる)。
 
 ### 5.2 ダイヤル(タッチ画面)
@@ -184,7 +202,7 @@ TypeScript 側が持つのは表示名だけ。
 | `adjust-dial` | パラメータの表示名 | 現在値 | `(値 − 最小) / (最大 − 最小) × 100` |
 | `angle-dial` | 角度 | `-1.30°`(`state.active.angle`) | `(角度 + 45) / 90 × 100` |
 | `zoom-dial` | ズーム | `25%` | `log2(zoom / 0.01) / log2(3200) × 100` |
-| `tab-dial` | タブ | タイトル(長ければ省略) | バーなし(レイアウト `$A1`) |
+| `tab-dial` | タブ | タイトル(長ければ省略。全角を 2、半角を 1 と数えて 12 を超えたら `…`) | バーなし(レイアウト `$A1`) |
 
 未接続のときは value を `—` にする。
 
@@ -193,13 +211,25 @@ TypeScript 側が持つのは表示名だけ。
 `imgs/actions/<名前>/icon.svg`(アクション一覧用、単色の白い線画、20 × 20 基準)と `key.svg`(キー用、72 × 72 基準)。
 線画は単純な図形で自作する(外部の素材を使わない)。プラグインのアイコンは「ぺ」の字を角丸の四角に置いたもの。
 
+- 図形の定義は `src/icons.ts` の 1 か所に置き、キー画像の生成(§5.1)と `imgs/` のファイルの両方がそれを使う。
+  `npm run icons`(`scripts/icons.mjs`)が `imgs/` を書き出し、テストがファイルと定義の一致を確かめる。
+- プラグインのアイコンは PNG が必須なので、同じスクリプトが `imgs/plugin/icon.png`(256)と `icon@2x.png`(512)も作る。
+  図形が単純なので、SVG のレンダラーに頼らずスクリプト内の小さなラスタライザで描く(出力は決定的)。
+- カテゴリのアイコン(`imgs/plugin/category.svg`)は、同じ「ぺ」を白い線の角丸四角に置いた単色のもの。
+
 ## 6. プロパティインスペクター
 
 `ui/<名前>.html`。`sdpi-components`(CDN ではなく `ui/` に同梱する)を使い、設定項目を §4 の表のとおり並べる。
 
-- `param` は `<sdpi-select>`。選択肢は §4.3 の表(`toggle` は 4 項目)。
+- `sdpi-components` は v4(`https://sdpi-components.dev/releases/v4/sdpi-components.js`、MIT。ライセンス文を
+  `ui/sdpi-components.LICENSE.txt` に置く)。
+- `param` は `<sdpi-select>`。選択肢は §4.3 の表(`toggle` は 4 項目、`adjust-reset` は先頭に「すべて」= `all`)。
+  HTML に直接書き、テストで表と一致することを確かめる。
 - `step`、`value`、`angle`、`quality` は `<sdpi-textfield>` か `<sdpi-range>`。
-- `adjust` の `step` の既定は §4.3 のとおり(表示値で `step × 5 × display_scale`)。`param` を変えたら既定の刻みに置き換える。
+- `adjust` の `step` の既定は §4.3 のとおり(表示値で `step × 5 × display_scale`)。`param` を変えたら既定の刻みに置き換える
+  (プラグイン側が `onDidReceiveSettings` で前の `param` と比べて `setSettings` する)。`adjust-dial` も同様。
+- `launch` の `path` は `<sdpi-file>`、`export` の `quality` は `<sdpi-range>`(1〜100)。
+- テキストで入力する数値は、全角の数字と符号も受け付ける。解釈できなければ既定値を使う。
 - 設定の既定値はアクション側(`onWillAppear`)でも補う(設定が空でも動くように)。
 
 ## 7. テスト
@@ -210,5 +240,9 @@ TypeScript 側が持つのは表示名だけ。
 | `params` | `params.generated.json` と表示名の表のキーが一致する |
 | `render` | 代表的な状態について SVG 文字列のスナップショット |
 | アクション | `PettanClient` をモックにして、イベント → 送るコマンドの対応を確認する(長押しの繰り返しは偽のタイマーで) |
+| プラグインのファイル | マニフェストのアクションと登録するクラスの UUID、参照先のファイルの有無、版の一致(§1)、`imgs/` と `src/icons.ts` の一致 |
+
+- Vite の変換器(oxc)は標準のデコレーターを変換できないので、テストだけ旧来のデコレーターとして変換する
+  (`vitest.config.mjs`)。SDK の `@action` はどちらでも同じ動作になる(`manifestId` を設定するサブクラスを返す)。
 
 実機での確認は人が行う([08-implementation-plan.md](08-implementation-plan.md) §4)。

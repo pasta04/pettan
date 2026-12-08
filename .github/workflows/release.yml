@@ -33,8 +33,26 @@ jobs:
           name: windows
           path: dist/*.zip
 
+  build-streamdeck:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: streamdeck
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build
+      - run: npm run pack            # streamdeck pack com.pasta04.pettan.sdPlugin --output ../dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: streamdeck
+          path: dist/*.streamDeckPlugin
+
   release:
-    needs: [build-windows]
+    needs: [build-windows, build-streamdeck]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

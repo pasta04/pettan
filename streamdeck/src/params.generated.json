@@ -1,0 +1,236 @@
+[
+  {
+    "default": 0.0,
+    "digits": 2,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 5.0,
+    "min": -5.0,
+    "name": "exposure",
+    "step": 0.05
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "brightness",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "contrast",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "highlights",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "shadows",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 255.0,
+    "kind": "number",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "black_point",
+    "step": 0.003921569
+  },
+  {
+    "default": 1.0,
+    "digits": 0,
+    "display_scale": 255.0,
+    "kind": "number",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "white_point",
+    "step": 0.003921569
+  },
+  {
+    "default": 1.0,
+    "digits": 2,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 10.0,
+    "min": 0.1,
+    "name": "gamma",
+    "step": 0.01
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "temperature",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "tint",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "saturation",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": -100.0,
+    "name": "vibrance",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 180.0,
+    "min": -180.0,
+    "name": "hue",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": 0.0,
+    "name": "sharpen",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": 0.0,
+    "name": "denoise",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "bool",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "grayscale",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "bool",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "invert",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "bool",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "binarize.enabled",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "enum",
+    "max": 1.0,
+    "min": 0.0,
+    "name": "binarize.method",
+    "step": 1.0,
+    "values": [
+      "fixed",
+      "adaptive"
+    ]
+  },
+  {
+    "default": 128.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 255.0,
+    "min": 0.0,
+    "name": "binarize.threshold",
+    "step": 1.0
+  },
+  {
+    "default": 25.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 200.0,
+    "min": 2.0,
+    "name": "binarize.radius",
+    "step": 1.0
+  },
+  {
+    "default": 10.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 64.0,
+    "min": -64.0,
+    "name": "binarize.offset",
+    "step": 1.0
+  },
+  {
+    "default": 0.0,
+    "digits": 0,
+    "display_scale": 1.0,
+    "kind": "number",
+    "max": 100.0,
+    "min": 0.0,
+    "name": "binarize.softness",
+    "step": 1.0
+  }
+]

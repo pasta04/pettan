@@ -1,0 +1,41 @@
+{
+  "name": "pettan-streamdeck",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Stream Deck plugin for the pettan image editor",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "rollup -c",
+    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.pasta04.pettan\"",
+    "lint": "eslint --max-warnings 0 .",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "icons": "node scripts/icons.mjs",
+    "validate": "streamdeck validate com.pasta04.pettan.sdPlugin --no-update-check",
+    "pack": "streamdeck pack com.pasta04.pettan.sdPlugin --output ../dist --force --no-update-check"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "3.0.7"
+  },
+  "devDependencies": {
+    "@elgato/cli": "1.10.6",
+    "@eslint/js": "^10.0.1",
+    "@rollup/plugin-commonjs": "^29.0.2",
+    "@rollup/plugin-json": "^6.1.0",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-terser": "^1.0.0",
+    "@rollup/plugin-typescript": "^12.1.0",
+    "@tsconfig/node24": "^24.0.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.16.0",
+    "rollup": "^4.0.2",
+    "tslib": "^2.6.2",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.46.0",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,344 @@
+{
+	"$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
+	"UUID": "com.pasta04.pettan",
+	"Name": "pettan",
+	"Author": "pasta04",
+	"Description": "pettan 画像編集ソフトを操作する",
+	"Category": "pettan",
+	"Version": "0.1.0.0",
+	"SDKVersion": 3,
+	"CodePath": "bin/plugin.js",
+	"Nodejs": {
+		"Version": "24",
+		"Debug": "enabled"
+	},
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Icon": "imgs/plugin/icon",
+	"CategoryIcon": "imgs/plugin/category",
+	"Actions": [
+		{
+			"Name": "調整値の増減",
+			"UUID": "com.pasta04.pettan.adjust",
+			"Icon": "imgs/actions/adjust/icon",
+			"Tooltip": "パラメータを決まった量だけ増減します。長押しで繰り返します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/adjust/key",
+					"ShowTitle": false
+				}
+			],
+			"PropertyInspectorPath": "ui/adjust.html"
+		},
+		{
+			"Name": "調整値を設定",
+			"UUID": "com.pasta04.pettan.adjust-set",
+			"Icon": "imgs/actions/adjust-set/icon",
+			"Tooltip": "パラメータを決まった値にします。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/adjust-set/key",
+					"ShowTitle": false
+				}
+			],
+			"PropertyInspectorPath": "ui/adjust-set.html"
+		},
+		{
+			"Name": "調整値のリセット",
+			"UUID": "com.pasta04.pettan.adjust-reset",
+			"Icon": "imgs/actions/adjust-reset/icon",
+			"Tooltip": "パラメータ(またはすべて)を既定値に戻します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/adjust-reset/key",
+					"ShowTitle": false
+				}
+			],
+			"PropertyInspectorPath": "ui/adjust-reset.html"
+		},
+		{
+			"Name": "切り替え",
+			"UUID": "com.pasta04.pettan.toggle",
+			"Icon": "imgs/actions/toggle/icon",
+			"Tooltip": "グレースケール、階調反転、2 値化などを切り替えます。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/toggle/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/toggle.html"
+		},
+		{
+			"Name": "回転",
+			"UUID": "com.pasta04.pettan.rotate",
+			"Icon": "imgs/actions/rotate/icon",
+			"Tooltip": "90 度単位、または任意の角度で回転します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/rotate/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/rotate.html"
+		},
+		{
+			"Name": "反転",
+			"UUID": "com.pasta04.pettan.flip",
+			"Icon": "imgs/actions/flip/icon",
+			"Tooltip": "左右または上下に反転します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/flip/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/flip.html"
+		},
+		{
+			"Name": "自動処理",
+			"UUID": "com.pasta04.pettan.auto",
+			"Icon": "imgs/actions/auto/icon",
+			"Tooltip": "自動水平補正、自動切り出し、自動トリミング、自動調整を行います。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/auto/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/auto.html"
+		},
+		{
+			"Name": "元に戻す / やり直す",
+			"UUID": "com.pasta04.pettan.history",
+			"Icon": "imgs/actions/history/icon",
+			"Tooltip": "直前の操作を元に戻す、またはやり直します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/history/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/history.html"
+		},
+		{
+			"Name": "タブ切り替え",
+			"UUID": "com.pasta04.pettan.tab",
+			"Icon": "imgs/actions/tab/icon",
+			"Tooltip": "次または前のタブに切り替えます。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/tab/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/tab.html"
+		},
+		{
+			"Name": "タブを閉じる",
+			"UUID": "com.pasta04.pettan.close",
+			"Icon": "imgs/actions/close/icon",
+			"Tooltip": "表示中のタブを閉じます(未保存なら閉じません)。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/close/key"
+				}
+			]
+		},
+		{
+			"Name": "ズーム",
+			"UUID": "com.pasta04.pettan.zoom",
+			"Icon": "imgs/actions/zoom/icon",
+			"Tooltip": "全体表示、100%、拡大、縮小を行います。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/zoom/key",
+					"ShowTitle": false
+				}
+			],
+			"PropertyInspectorPath": "ui/zoom.html"
+		},
+		{
+			"Name": "補正前を表示",
+			"UUID": "com.pasta04.pettan.compare",
+			"Icon": "imgs/actions/compare/icon",
+			"Tooltip": "押している間、または押すたびに補正前の画像を表示します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/compare/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/compare.html"
+		},
+		{
+			"Name": "ツール切り替え",
+			"UUID": "com.pasta04.pettan.tool",
+			"Icon": "imgs/actions/tool/icon",
+			"Tooltip": "移動、切り抜き、水平補正のツールを選びます。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/tool/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/tool.html"
+		},
+		{
+			"Name": "クイック書き出し",
+			"UUID": "com.pasta04.pettan.export",
+			"Icon": "imgs/actions/export/icon",
+			"Tooltip": "元のファイルと同じフォルダーに別名で書き出します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/export/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/export.html"
+		},
+		{
+			"Name": "pettan を起動",
+			"UUID": "com.pasta04.pettan.launch",
+			"Icon": "imgs/actions/launch/icon",
+			"Tooltip": "pettan が起動していなければ起動します。",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/launch/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/launch.html"
+		},
+		{
+			"Name": "調整ダイヤル",
+			"UUID": "com.pasta04.pettan.adjust-dial",
+			"Icon": "imgs/actions/adjust-dial/icon",
+			"Tooltip": "回してパラメータを増減、押すかタッチでリセットします。",
+			"Controllers": [
+				"Encoder"
+			],
+			"Encoder": {
+				"layout": "$B1",
+				"TriggerDescription": {
+					"Rotate": "増減",
+					"Push": "リセット",
+					"Touch": "リセット"
+				}
+			},
+			"States": [
+				{
+					"Image": "imgs/actions/adjust-dial/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/adjust-dial.html"
+		},
+		{
+			"Name": "角度ダイヤル",
+			"UUID": "com.pasta04.pettan.angle-dial",
+			"Icon": "imgs/actions/angle-dial/icon",
+			"Tooltip": "回して角度を微調整、押すと角度を 0 に戻し、タッチで自動水平補正します。",
+			"Controllers": [
+				"Encoder"
+			],
+			"Encoder": {
+				"layout": "$B1",
+				"TriggerDescription": {
+					"Rotate": "角度の微調整",
+					"Push": "角度のリセット",
+					"Touch": "自動水平補正"
+				}
+			},
+			"States": [
+				{
+					"Image": "imgs/actions/angle-dial/key"
+				}
+			],
+			"PropertyInspectorPath": "ui/angle-dial.html"
+		},
+		{
+			"Name": "ズームダイヤル",
+			"UUID": "com.pasta04.pettan.zoom-dial",
+			"Icon": "imgs/actions/zoom-dial/icon",
+			"Tooltip": "回して拡大・縮小、押すと全体表示、タッチで 100% にします。",
+			"Controllers": [
+				"Encoder"
+			],
+			"Encoder": {
+				"layout": "$B1",
+				"TriggerDescription": {
+					"Rotate": "拡大・縮小",
+					"Push": "全体表示",
+					"Touch": "100%"
+				}
+			},
+			"States": [
+				{
+					"Image": "imgs/actions/zoom-dial/key"
+				}
+			]
+		},
+		{
+			"Name": "タブダイヤル",
+			"UUID": "com.pasta04.pettan.tab-dial",
+			"Icon": "imgs/actions/tab-dial/icon",
+			"Tooltip": "回してタブを切り替えます。",
+			"Controllers": [
+				"Encoder"
+			],
+			"Encoder": {
+				"layout": "$A1",
+				"TriggerDescription": {
+					"Rotate": "タブ切り替え"
+				}
+			},
+			"States": [
+				{
+					"Image": "imgs/actions/tab-dial/key"
+				}
+			]
+		}
+	]
+}
