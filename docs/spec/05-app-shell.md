@@ -88,6 +88,10 @@ t0  プロセス開始
     受付は手順 7 まで始めないが、クライアントはこの時点から接続でき、ハンドシェイクの応答を待つ。
  3. ウィンドウクラスを登録し、ウィンドウを作って表示する(ShowWindow)。           ← t1 window_shown
     背景ブラシはテーマの背景色(描画前に白く光らないように)。
+    クラスのアイコンは、exe に埋め込んだリソース ID 1 のアイコン(07 §1)を LoadImageW で読み込んで設定する。
+    hIcon は GetSystemMetrics(SM_CXICON)、hIconSm は SM_CXSMICON の大きさ(システムの DPI)。
+    作成したウィンドウの DPI がシステムの DPI と違うとき、および WM_DPICHANGED のたびに、ウィンドウの DPI での
+    GetSystemMetricsForDpi の大きさで読み込み直して WM_SETICON(ICON_BIG と ICON_SMALL)で設定し、前に設定したアイコンを破棄する。読み込めなくても起動は続ける(既定のアイコンになる)。
     DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE) でタイトルバーを暗くする。
  4. コマンドラインにファイルがあれば、デコードのジョブ(と §9.4 の縮小デコード)をワーカーに投げる(§4。ここで初めてスレッドプールを作る)。
  5. メッセージループに入る。

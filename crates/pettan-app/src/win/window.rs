@@ -24,13 +24,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Instant;
 use windows::core::{Error, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -50,6 +52,8 @@ const WORKER_THREADS: usize = 2;
 const STYLE: WINDOW_STYLE = WS_OVERLAPPEDWINDOW;
 /// `WM_MOUSELEAVE` (defined in the Controls feature, which is not worth pulling in).
 const WM_MOUSELEAVE: u32 = 0x02a3;
+/// The application icon: `1 ICON` in build.rs (spec 07 §1).
+const ICON_ID: u16 = 1;
 /// One wheel notch (`WHEEL_DELTA`).
 const WHEEL_DELTA_F: f64 = 120.0;
 
@@ -175,6 +179,50 @@ fn initial_rect() -> (i32, i32, i32, i32) {
     (wa.left + (ww - w) / 2, wa.top + (wh - h) / 2, w, h)
 }
 
+/// The application icon at `size` × `size` px (LoadImageW picks and scales the closest image
+/// of the ICO). `None` only leaves Windows' default icon, so failures are not reported.
+fn load_icon(instance: HINSTANCE, size: i32) -> Option<HICON> {
+    // SAFETY: MAKEINTRESOURCE(ICON_ID): an integer resource id passed in the name pointer.
+    let icon = unsafe {
+        LoadImageW(
+            Some(instance),
+            PCWSTR(ICON_ID as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        )
+    };
+    icon.ok().map(|h| HICON(h.0))
+}
+
+/// Window icons (title bar, taskbar, Alt+Tab) sized for `dpi`. The class icons are made for
+/// the system DPI; a window on a monitor with another DPI (per-monitor v2) gets its own so
+/// they are not scaled blurry (spec 05 §2 step 3).
+fn set_window_icons(hwnd: HWND, dpi: u32) {
+    // SAFETY: the module handle of our own exe; WM_SETICON takes an icon we own and returns
+    // the previous window icon (only ever one set here), which is then ours to destroy.
+    unsafe {
+        let Ok(instance) = GetModuleHandleW(None) else {
+            return;
+        };
+        for (which, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let Some(icon) = load_icon(instance.into(), GetSystemMetricsForDpi(metric, dpi)) else {
+                continue;
+            };
+            let old = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(which as usize)),
+                Some(LPARAM(icon.0 as isize)),
+            );
+            if old.0 != 0 {
+                let _ = DestroyIcon(HICON(old.0 as *mut _));
+            }
+        }
+    }
+}
+
 fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_owned();
     s.push(suffix);
@@ -216,6 +264,10 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
             lpfnWndProc: Some(wnd_proc),
             hInstance: instance.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // Title bar, taskbar and Alt+Tab. Sized for the system DPI; set_window_icons
+            // covers windows on monitors with another DPI.
+            hIcon: load_icon(instance.into(), GetSystemMetrics(SM_CXICON)).unwrap_or_default(),
+            hIconSm: load_icon(instance.into(), GetSystemMetrics(SM_CXSMICON)).unwrap_or_default(),
             // Painted before the first frame, so the window never flashes white (spec 05 §2).
             hbrBackground: CreateSolidBrush(colorref(theme::BACKGROUND)),
             lpszClassName: PCWSTR(class.as_ptr()),
@@ -239,8 +291,12 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
             Some(instance.into()),
             None,
         )?;
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi != GetDpiForSystem() {
+            set_window_icons(hwnd, dpi);
+        }
         if let Some((cw, ch)) = args.window_size {
-            let (ow, oh) = outer_size(cw as i32, ch as i32, GetDpiForWindow(hwnd));
+            let (ow, oh) = outer_size(cw as i32, ch as i32, dpi);
             // Allow a window larger than the screen (CI runners have small screens).
             FORCED_OUTER.with(|f| f.set(Some((ow, oh))));
             let _ = SetWindowPos(
@@ -1043,6 +1099,7 @@ extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM
             // Scale first: SetWindowPos below sends WM_SIZE, which lays out with it.
             let dpi = (wparam.0 & 0xffff) as u32;
             with_shell(|s| s.scale = Scale::from_dpi(dpi));
+            set_window_icons(hwnd, dpi);
             // SAFETY: for WM_DPICHANGED, lparam points to the suggested window RECT.
             unsafe {
                 let r = *(lparam.0 as *const RECT);
