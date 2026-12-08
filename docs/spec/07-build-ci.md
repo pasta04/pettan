@@ -134,6 +134,7 @@ cargo clippy --target x86_64-pc-windows-msvc --workspace --all-targets -- -D war
 cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
 git diff --exit-code streamdeck/src/params.generated.json
 (cd streamdeck && npm ci && npm run lint && npm run typecheck && npm test && npm run build && npm run validate)
+./.github/scripts/test-resolve-release.sh
 ```
 
 (`streamdeck/` が存在しない段階では、その行を条件付きで飛ばす。)
@@ -187,6 +188,8 @@ jobs:
         run: |
           cargo run -q -p pettan-core --example dump_params > streamdeck/src/params.generated.json
           git diff --exit-code streamdeck/src/params.generated.json
+      - name: Release script
+        run: ./.github/scripts/test-resolve-release.sh   # §6 の判定のテスト
 
   windows:
     runs-on: windows-latest
@@ -265,36 +268,94 @@ jobs:
 
 ## 6. リリース (`.github/workflows/release.yml`)
 
-`v*` 形式のタグを push すると、ビルドして GitHub リリースに添付する。
+次の 2 つの経路で、ビルドとテストをして GitHub リリースに添付する。
+
+- `v*` 形式のタグを push する。タグがすでにあり、それが指すコミットを出す。
+- Actions の画面から手動で起動する(`workflow_dispatch`)。入力は**版**(semver。`v` は付けない。例 `0.1.0`、`0.2.0-rc.1`)と
+  **ブランチ**(既定 `main`)。起動した時点のブランチの先頭のコミットを出し、ビルドとテストが通った後に、そのコミットへ
+  タグ `v<版>` を作る(`gh release create --target`)。途中でブランチが進んでも、全ジョブが同じコミットをビルドする。
+
+どちらも最初の `prepare` ジョブ(`.github/scripts/resolve-release.sh`)で、タグとコミットを決める。
+
+- 版は Semantic Versioning 2.0.0 に従う(ビルドメタデータ `+…` は使わない)。手動のときは、版に `v` が付いている、
+  ブランチが無い、タグ `v<版>` がすでにある、のいずれかなら、理由を書いて失敗する。
+- 版とリポジトリの版の一致は、`build-windows` の `check-version.ps1` が確かめる(版を上げる PR を先にマージしておく)。
+- 判定のテスト `.github/scripts/test-resolve-release.sh`(`gh` を差し替えて実行)は CI の `core` ジョブと `scripts/check.sh` で動かす。
 
 ```yaml
 name: Release
+# Two ways in (spec 07 §6):
+# - push a tag vX.Y.Z[-pre] (the tag already exists and names the commit);
+# - run the workflow by hand with a version and a branch: the tag vX.Y.Z[-pre] is created on
+#   the branch's commit at the time of the run, once the build and tests pass.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版(semver、v は付けない。例: 0.1.0、0.2.0-rc.1)"
+        required: true
+        type: string
+      ref:
+        description: "リリースするブランチ"
+        required: true
+        default: main
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - name: Resolve version and commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_REF: ${{ inputs.ref }}
+          PUSHED_TAG: ${{ github.ref_name }}
+          PUSHED_SHA: ${{ github.sha }}
+        run: ./.github/scripts/resolve-release.sh
+
   build-windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Check versions
         shell: pwsh
-        run: ./scripts/check-version.ps1 "${{ github.ref_name }}"
+        run: ./scripts/check-version.ps1 "${{ needs.prepare.outputs.tag }}"
       - run: cargo build --release -p pettan-app -p pettan-mcp -p pettan-headless
       - name: Generate test assets
         shell: pwsh
-        run: ./scripts/make-assets.ps1      # e2e が使う画像(§5)
+        run: ./scripts/make-assets.ps1
       - run: cargo test --release -p pettan-e2e -- --test-threads=1
       - name: Package
         shell: pwsh
         run: |
-          $v = "${{ github.ref_name }}".TrimStart("v")
+          $v = "${{ needs.prepare.outputs.tag }}".TrimStart("v")
           $dir = "dist/pettan-$v-windows-x64"
           New-Item -ItemType Directory -Force $dir | Out-Null
           Copy-Item target/release/pettan.exe, target/release/pettan-mcp.exe, README.md, LICENSE $dir
@@ -305,12 +366,15 @@ jobs:
           path: dist/*.zip
 
   build-streamdeck:
+    needs: prepare
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: streamdeck
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -323,7 +387,7 @@ jobs:
           path: dist/*.streamDeckPlugin
 
   release:
-    needs: [build-windows, build-streamdeck]
+    needs: [prepare, build-windows, build-streamdeck]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -335,12 +399,19 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "${{ github.ref_name }}" dist/*
-          --repo "${{ github.repository }}"
-          --title "${{ github.ref_name }}"
-          --generate-notes
-          ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SHA: ${{ needs.prepare.outputs.sha }}
+        # --target creates the tag on SHA when it does not exist yet (manual runs);
+        # for a pushed tag it is ignored.
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" dist/* \
+            --repo "${{ github.repository }}" \
+            --target "$SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            "${prerelease[@]}"
 ```
 
 - `scripts/check-version.ps1 <タグ>`: タグ(`v` を除く)が、ルート `Cargo.toml` の `workspace.package.version` と一致し、
@@ -354,5 +425,6 @@ jobs:
 
 ```
 1. Cargo.toml と streamdeck の版を上げる PR を出してマージする
-2. git tag v0.1.0 && git push origin v0.1.0
+2. Actions → Release → Run workflow で、版(例 0.1.0)とブランチ(main)を指定して起動する
+   (またはタグを push する: git tag v0.1.0 && git push origin v0.1.0)
 ```
