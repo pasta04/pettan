@@ -53,7 +53,11 @@ MCP クライアントには `pettan-mcp.exe` を登録します。pettan が起
 claude mcp add pettan -- "C:\Tools\pettan\pettan-mcp.exe"
 ```
 
-**Claude Desktop**(`claude_desktop_config.json`)
+**Claude Desktop**
+
+Claude Desktop の [設定] → [開発者] → [構成を編集] で設定ファイル(`claude_desktop_config.json`)を開き、次を書き足します。
+ファイルの場所は配布形態によって違うので(Microsoft Store 版は `%APPDATA%\Claude\` ではありません)、
+パスを探して直接開くのではなく、この画面から開いてください。
 
 ```json
 {
@@ -64,6 +68,7 @@ claude mcp add pettan -- "C:\Tools\pettan\pettan-mcp.exe"
 ```
 
 パスは展開したフォルダに合わせてください。
+Claude Desktop は、書き換えたあとタスクトレイのアイコンからも終了して、起動し直すと反映されます。
 
 ### 頼み方の例
 
