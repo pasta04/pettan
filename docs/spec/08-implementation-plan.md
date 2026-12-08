@@ -16,7 +16,7 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
 
 ### M1: 土台
 
-- [ ] **T1-1 ワークスペースと CI の骨組み**(実装済み。タグでのリリース確認待ち)(07 §1、§5、§6)
+- [x] **T1-1 ワークスペースと CI の骨組み**(07 §1、§5、§6)
   - 4 つのクレートを空の状態で作る(`pettan-app` は Windows でウィンドウを 1 枚出すだけ、`pettan-mcp` は何もせず終了、他は空の lib / main)。
   - `ci.yml`(`core` と `windows` のビルドのみ)、`release.yml`(`build-windows` と `release`)、`scripts/check.sh`、`scripts/check-version.ps1`、`CLAUDE.md` の更新、`LICENSE`。
   - 受け入れ: CI が緑。`v0.1.0-rc.1` のようなタグ(`Cargo.toml` の版と、ハイフンより前が一致するもの)を push すると、zip がプレリリースに添付される(利用者に依頼して確認する)。
@@ -118,8 +118,8 @@ CI が通った状態でマージする。OS に依存しない部分を先に�
   Windows の CI で window_shown 26 ms、first_image 96 ms、full_image 233 ms(24MP JPEG、中央値)。
   ランナーによって 1.5 倍ほど遅いことがある。RAW の仮の画像は T4-5 の後に回した)
 - [x] **T7-2 README**(導入、MCP の設定例、Stream Deck の導入、ショートカット一覧、RAW 用の拡張機能、SmartScreen の注意)
-- [ ] **T7-3 アイコン**(exe のアイコン。`winresource` などで埋め込む)、バージョン情報、`v0.1.0` のリリース
-  (アイコンとバージョン情報は実装済み。Windows の CI でのビルド確認と `v0.1.0` のリリースが残り)
+- [x] **T7-3 アイコン**(exe のアイコン。`winresource` などで埋め込む)、バージョン情報、`v0.1.0` のリリース
+  (`v0.1.0` を手動のリリース(07 §6)で公開した。添付の zip、Stream Deck プラグイン、`SHA256SUMS.txt` を確認済み)
 
 ## 3. Windows の動作をどう確かめるか
 
