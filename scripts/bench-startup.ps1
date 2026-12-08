@@ -44,10 +44,12 @@ function Get-Median($values) {
 $timeKeys = @("main_ms", "instance_ms", "window_shown_ms", "first_frame_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
 $partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "gpu_device_ms")
 
+# Each line is parenthesized: the comma operator binds tighter than `+`, so without them the two
+# strings become one array that is then joined into a single line (#24).
 function Format-Header([string[]] $keys) {
     return @(
-        "| 条件 | " + ($keys -join " | ") + " |",
-        "|------|" + (($keys | ForEach-Object { "---:" }) -join "|") + "|"
+        ("| 条件 | " + ($keys -join " | ") + " |"),
+        ("|------|" + (($keys | ForEach-Object { "---:" }) -join "|") + "|")
     )
 }
 
