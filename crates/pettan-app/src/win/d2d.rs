@@ -162,6 +162,14 @@ fn image_key(v: &RenderedView) -> ImageKey {
     (v.doc, v.generation, v.final_stage, v.overview)
 }
 
+/// How long the parts of the last frame took, for `--bench-startup` (spec 05 §12).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameTimes {
+    pub upload_ms: f64,
+    pub draw_ms: f64,
+    pub present_ms: f64,
+}
+
 /// A render target with its device-dependent resources. Each target gets its own (spec
 /// 05 §6.2: the `--ui-snapshot` target cannot share the window's).
 struct Surface {
@@ -171,6 +179,7 @@ struct Surface {
     canvas: Option<(ImageKey, ID2D1Bitmap)>,
     /// The uploaded underlay.
     underlay: Option<(ImageKey, ID2D1Bitmap)>,
+    times: FrameTimes,
 }
 
 impl Surface {
@@ -185,6 +194,7 @@ impl Surface {
                 brush,
                 canvas: None,
                 underlay: None,
+                times: FrameTimes::default(),
             })
         }
     }
@@ -245,9 +255,12 @@ impl Surface {
         images: CanvasImages<'_>,
         f: impl FnOnce(&mut dyn Painter),
     ) -> Result<bool> {
+        let started = Instant::now();
         self.upload(images);
+        self.times.upload_ms = ms_since(started);
+        let started = Instant::now();
         // SAFETY: BeginDraw/EndDraw are paired; the painter does not outlive this call.
-        unsafe {
+        let result = unsafe {
             self.target.BeginDraw();
             self.target.SetTransform(&Matrix3x2::identity());
             {
@@ -265,7 +278,10 @@ impl Surface {
                 Err(e) if e.code() == D2DERR_RECREATE_TARGET => Ok(false),
                 Err(e) => Err(e),
             }
-        }
+        };
+        self.times.draw_ms = ms_since(started);
+        self.times.present_ms = 0.0;
+        result
     }
 }
 
@@ -409,6 +425,11 @@ impl WindowTarget {
         })
     }
 
+    /// The parts of the last frame drawn with [`WindowTarget::draw`].
+    pub fn frame_times(&self) -> FrameTimes {
+        self.surface.times
+    }
+
     pub fn resize(&self, width: u32, height: u32) -> Result<()> {
         // Minimised: keep the buffers, nothing is shown.
         if width == 0 || height == 0 {
@@ -443,8 +464,10 @@ impl WindowTarget {
         };
         // Sync interval 1, like the HWND render target before: no frames faster than the
         // display refreshes.
+        let started = Instant::now();
         // SAFETY: plain call on a live swap chain.
         let hr = unsafe { swap.Present(1, DXGI_PRESENT(0)) };
+        self.surface.times.present_ms = ms_since(started);
         if hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET {
             return Ok(false);
         }

@@ -54,7 +54,10 @@ function Get-Median($values) {
 # Points in time since process start, then durations of the parts of the first frame and of
 # the GPU device creation (spec 05 §12).
 $timeKeys = @("main_ms", "instance_ms", "window_created_ms", "window_shown_ms", "first_frame_ms", "preview_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
-$partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "gpu_device_ms")
+$partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "image_upload_ms", "image_draw_ms", "image_present_ms", "gpu_device_ms")
+# Points from the window to the first image: ShowWindow, the preview decode on a worker and the
+# frame that draws it (spec 05 §12).
+$pathKeys = @("window_created_ms", "app_ready_ms", "window_shown_ms", "worker_start_ms", "worker_com_ms", "preview_factory_ms", "preview_header_ms", "preview_decoded_ms", "preview_done_ms", "preview_ms", "image_paint_ms", "first_image_ms")
 
 # Each line is parenthesized: the comma operator binds tighter than `+`, so without them the two
 # strings become one array that is then joined into a single line (#24).
@@ -89,12 +92,52 @@ $lines += ""
 $lines += Format-Header $partKeys
 foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $partKeys }
 $lines += ""
-$lines += "d2d_factory_ms から first_draw_ms までが最初のフレーム(手順 6)の内訳、gpu_device_ms は別スレッドでの GPU のデバイスの作成(手順 7)。"
+$lines += "d2d_factory_ms から first_draw_ms までが最初のフレーム(手順 6)の内訳、image_upload_ms・image_draw_ms・image_present_ms は"
+$lines += "first_image_ms のフレームのビットマップの作成・描画・Present、gpu_device_ms は別スレッドでの GPU のデバイスの作成(手順 7)。"
+$lines += ""
+$lines += "### 最初の画像までの時点(中央値、ミリ秒)"
+$lines += ""
+$lines += Format-Header $pathKeys
+foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $pathKeys }
+$lines += ""
+$lines += "app_ready_ms は ShowWindow の直前。worker_start_ms から preview_done_ms まではワーカーでの縮小デコード"
+$lines += "(スレッドの開始、COM の初期化、WIC のファクトリ、ファイルとヘッダー、縮小した画素、変換と向き)。"
+$lines += "image_paint_ms は first_image_ms のフレームを描き始めた時点。"
+$lines += ""
+$lines += "### ShowWindow の中で処理したメッセージ(各回の合計の中央値、ミリ秒)"
+$lines += ""
+# Per run, the time of each (message, depth); a message missing from a run counts as 0.
+$msgKeys = @()
+foreach ($s in $sets) {
+    foreach ($r in $s.Results) {
+        foreach ($m in @($r.show_messages)) {
+            if ($null -eq $m) { continue }
+            $k = "$($m.msg) ($($m.depth))"
+            if ($msgKeys -notcontains $k) { $msgKeys += $k }
+        }
+    }
+}
+$lines += ("| メッセージ(深さ) | " + (($sets | ForEach-Object { $_.Label }) -join " | ") + " |")
+$lines += ("|------|" + (($sets | ForEach-Object { "---:" }) -join "|") + "|")
+foreach ($k in $msgKeys) {
+    $cells = foreach ($s in $sets) {
+        Get-Median ($s.Results | ForEach-Object {
+            $sum = 0.0
+            foreach ($m in @($_.show_messages)) { if ($null -ne $m -and "$($m.msg) ($($m.depth))" -eq $k) { $sum += $m.ms } }
+            $sum
+        })
+    }
+    $lines += "| $k | " + ($cells -join " | ") + " |"
+}
+$lines += ""
+$lines += "深さ 0 は ShowWindow が直接送ったもの、1 以上はその処理の中で送られたもの(時間は内側を含む)。0.1 ms 未満は記録しない。"
+$lines += "window_shown_ms − app_ready_ms と深さ 0 の合計の差は、ウィンドウプロシージャの外(OS の中)で過ごした時間。"
 $lines += ""
 if (-not (Test-Path $photo)) {
     $lines += "$photo が無いため、画像ありの計測は省略しました。"
     $lines += ""
 }
+$lines += "クライアント領域: $($empty[0].client_width)×$($empty[0].client_height) px(各フレームで描く大きさ)"
 $lines += "exe の大きさ: $($empty[0].exe_bytes) バイト"
 $lines += ""
 $lines | Write-Output

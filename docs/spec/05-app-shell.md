@@ -793,12 +793,35 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
     - `target_ms`: デバイスコンテキスト、スワップチェーン、ターゲットのビットマップの作成。
     - `first_draw_ms`: 最初のフレームの `BeginDraw` から `EndDraw` と `Present` まで。
     - `gpu_device_ms`: GPU の D3D11 デバイスと D2D デバイスの作成(別スレッド)。
+  - 最初の画像までの区間を分けるための時点(issue #5)。
+    - `app_ready_ms`: アプリの状態を作り、レイアウトを済ませた時点(`ShowWindow` の直前)。`window_shown_ms` との差が `ShowWindow` の時間。
+    - ワーカーでの縮小デコード(§9.4)。最初の縮小デコードの時点だけを記録する。
+      `worker_start_ms`(ワーカーのスレッドが動き始めた)、`worker_com_ms`(COM を初期化した)、
+      `preview_factory_ms`(WIC のファクトリを作った。最初は `windowscodecs.dll` の読み込みを含む)、
+      `preview_header_ms`(ファイルを開き、フレームの大きさと向きを読んだ)、`preview_decoded_ms`(縮小した画素を `CopyPixels` で得た)、
+      `preview_done_ms`(形式の変換と向きの適用を終え、UI スレッドに送る直前)。
+    - `image_paint_ms`: `first_image_ms` のフレームを描き始めた時点。
+    - `image_upload_ms`・`image_draw_ms`・`image_present_ms`(所要時間): `first_image_ms` のフレームの、画像のビットマップの作成、
+      `BeginDraw` から `EndDraw` まで、`Present`。
+  - `show_messages`: `ShowWindow` の間にウィンドウプロシージャで処理したメッセージの配列(来た順)。各要素は
+    `{"msg": 名前(知らないものは "0x0281" の形), "depth": 入れ子の深さ(ShowWindow が直接送ったものが 0), "ms": 所要時間(内側を含む)}`。
+    0.1 ms 未満のものは入れない。`window_shown_ms − app_ready_ms` から深さ 0 の合計を引いた残りが、ウィンドウプロシージャの外
+    (OS の中、ほかのプロセスのフックなど)で過ごした時間。
+  - `client_width`・`client_height`: JSON を書いた時点のクライアント領域(物理 px)。フレームごとに描く大きさ。
   JSON は、上の時点がそろい、GPU のデバイスで最初のフレームを描く(または GPU のデバイスを作れないと分かる)まで待ってから書く。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
-{"main_ms": 4.1, "instance_ms": 4.6, "window_created_ms": 15.0, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "preview_ms": 70.0, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3, "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0, "gpu_device_ms": 30.1, "exe_bytes": 2310144}
+{"main_ms": 4.1, "instance_ms": 4.6, "window_created_ms": 15.0, "app_ready_ms": 15.5, "window_shown_ms": 21.4, "first_frame_ms": 38.9,
+ "worker_start_ms": 22.0, "worker_com_ms": 23.0, "preview_factory_ms": 30.0, "preview_header_ms": 31.0, "preview_decoded_ms": 60.0,
+ "preview_done_ms": 62.0, "preview_ms": 70.0, "image_paint_ms": 71.0, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3,
+ "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0,
+ "image_upload_ms": 1.0, "image_draw_ms": 5.0, "image_present_ms": 2.0, "gpu_device_ms": 30.1,
+ "show_messages": [{"depth": 0, "ms": 3.0, "msg": "WM_ACTIVATE"}, {"depth": 1, "ms": 2.5, "msg": "WM_IME_SETCONTEXT"}],
+ "client_width": 1400, "client_height": 900, "exe_bytes": 2310144}
 ```
+
+(見やすさのために改行している。実際は 1 行。)
 
 - **`--script=<path>`**: 1 行 1 コマンドの JSONL(`Command` の JSON)。起動時のファイルを開き終えた後、1 行ずつ `dispatch` し、
   各コマンドの完了を待ってから次へ進む。失敗したら、その行番号とエラーを stderr 相当(`<path>.err`)に書いて終了コード 2。
