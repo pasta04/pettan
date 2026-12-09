@@ -121,8 +121,8 @@ pub struct StartupTimes {
     pub gpu_device_ms: Option<f64>,
     /// The window procedure's share of `ShowWindow`, in the order the messages came.
     pub show_messages: Vec<ShowMessage>,
-    /// The files were opened before ShowWindow (`PETTAN_BENCH_OPEN_BEFORE_SHOW`).
-    pub open_before_show: bool,
+    /// The files were opened after ShowWindow (`PETTAN_BENCH_OPEN_AFTER_SHOW`).
+    pub open_after_show: bool,
     /// The client area (physical pixels) when the JSON was written: what each frame fills.
     pub client_size: Option<(u32, u32)>,
     pub exe_bytes: Option<u64>,
@@ -192,8 +192,8 @@ impl StartupTimes {
                 .collect();
             parts.push(format!("\"show_messages\":{}", json!(list)));
         }
-        if self.open_before_show {
-            parts.push("\"open_before_show\":true".to_string());
+        if self.open_after_show {
+            parts.push("\"open_after_show\":true".to_string());
         }
         if let Some((w, h)) = self.client_size {
             parts.push(format!("\"client_width\":{w},\"client_height\":{h}"));
@@ -290,7 +290,7 @@ mod tests {
                     ms: 0.05,
                 },
             ],
-            open_before_show: true,
+            open_after_show: true,
             client_size: Some((1400, 900)),
             ..Default::default()
         };
@@ -304,7 +304,7 @@ mod tests {
                 r#""image_upload_ms":1.0,"image_draw_ms":4.0,"image_present_ms":2.0,"#,
                 r#""show_messages":[{"depth":0,"ms":3.0,"msg":"WM_ACTIVATE"},"#,
                 r#"{"depth":1,"ms":2.5,"msg":"WM_IME_SETCONTEXT"},{"depth":0,"ms":0.2,"msg":"0x1234"}],"#,
-                r#""open_before_show":true,"client_width":1400,"client_height":900}"#
+                r#""open_after_show":true,"client_width":1400,"client_height":900}"#
             )
         );
     }

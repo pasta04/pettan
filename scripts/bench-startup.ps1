@@ -9,15 +9,15 @@
 #                                               pettan.exe and assets/ next to this script
 #   ./bench-startup.ps1 -Exe <path>\pettan.exe  another build (e.g. a release) with the same photo
 #   ./bench-startup.ps1 -WindowSize 1800x1000   every run with this client area
-#   ./bench-startup.ps1 -OpenBeforeShow         open the photo before ShowWindow (a measuring-only
-#                                               order, spec 05 §12; ignored by builds before it)
+#   ./bench-startup.ps1 -OpenAfterShow          open the photo after ShowWindow, the order before
+#                                               issue #5 (spec 05 §12; ignored by other builds)
 param(
     [string] $Exe,
     [string] $Photo,
     # Client area for every run (--window-size, e.g. 1800x1000): compares machines at the
     # same size. Default: the window's usual size (80% of the work area).
     [string] $WindowSize,
-    [switch] $OpenBeforeShow
+    [switch] $OpenAfterShow
 )
 $ErrorActionPreference = "Stop"
 
@@ -27,7 +27,7 @@ $root = if ($kit) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
 $exe = if ($Exe) { $Exe } elseif ($kit) { Join-Path $root "pettan.exe" } else { Join-Path $root "target/release/pettan.exe" }
 $photo = if ($Photo) { $Photo } elseif ($kit) { Join-Path $root "assets/photo_24mp.jpg" } else { Join-Path $root "target/assets/photo_24mp.jpg" }
 $runs = 10
-if ($OpenBeforeShow) { $env:PETTAN_BENCH_OPEN_BEFORE_SHOW = "1" } else { Remove-Item Env:PETTAN_BENCH_OPEN_BEFORE_SHOW -ErrorAction SilentlyContinue }
+if ($OpenAfterShow) { $env:PETTAN_BENCH_OPEN_AFTER_SHOW = "1" } else { Remove-Item Env:PETTAN_BENCH_OPEN_AFTER_SHOW -ErrorAction SilentlyContinue }
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "pettan-bench-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
@@ -90,8 +90,8 @@ if (Test-Path $photo) {
 $empty = $sets[0].Results
 
 $lines = @("## 起動時間(中央値、各 $runs 回、ミリ秒)", "")
-if ($OpenBeforeShow) {
-    $lines += "-OpenBeforeShow: 画像を ShowWindow の前に開いた(計測用の順序。spec 05 §12)。"
+if ($OpenAfterShow) {
+    $lines += "-OpenAfterShow: 画像を ShowWindow の後に開いた(issue #5 より前の順序。spec 05 §12)。"
     $lines += ""
 }
 $lines += Format-Header $timeKeys
@@ -157,4 +157,4 @@ $lines += ""
 $lines | Write-Output
 
 Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
-Remove-Item Env:PETTAN_BENCH_OPEN_BEFORE_SHOW -ErrorAction SilentlyContinue
+Remove-Item Env:PETTAN_BENCH_OPEN_AFTER_SHOW -ErrorAction SilentlyContinue

@@ -87,7 +87,7 @@ t0  プロセス開始
     それ以外の失敗ではパイプなしで起動を続ける(編集はできるが、MCP とコントロール API は使えない)。
     ウィンドウを出す前に作るのは、二次インスタンスになるべきプロセスがウィンドウを一瞬出してしまわないため。
     受付は手順 7 まで始めないが、クライアントはこの時点から接続でき、ハンドシェイクの応答を待つ。
- 3. ウィンドウクラスを登録し、ウィンドウを作って表示する(ShowWindow)。           ← t1 window_shown
+ 3. ウィンドウクラスを登録し、ウィンドウを作る。手順 4 を済ませてから表示する(ShowWindow)。  ← t1 window_shown
     背景ブラシはテーマの背景色(描画前に白く光らないように)。
     クラスのアイコンは、exe に埋め込んだリソース ID 1 のアイコン(07 §1)を LoadImageW で読み込んで設定する。
     hIcon は GetSystemMetrics(SM_CXICON)、hIconSm は SM_CXSMICON の大きさ(システムの DPI)。
@@ -95,6 +95,12 @@ t0  プロセス開始
     GetSystemMetricsForDpi の大きさで読み込み直して WM_SETICON(ICON_BIG と ICON_SMALL)で設定し、前に設定したアイコンを破棄する。読み込めなくても起動は続ける(既定のアイコンになる)。
     DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE) でタイトルバーを暗くする。
  4. コマンドラインにファイルがあれば、デコードのジョブ(と §9.4 の縮小デコード)をワーカーに投げる(§4。ここで初めてスレッドプールを作る)。
+    ShowWindow より前に行う。ShowWindow はウィンドウをアクティブにし、フォーカスと IME の準備を同期的に済ませてから戻る
+    (issue #5 の機械で約 36 ms。うち `WM_ACTIVATE` の既定の処理が約 30 ms)。その間にワーカーが縮小デコードを進める。
+    縮小の大きさに使うクライアント領域の大きさは、ウィンドウを作った時点で分かっている。
+    issue #5 の機械では、ShowWindow の後に投げていたときより仮の画像が約 30 ms 早く届き、`window_shown` の遅れは 0〜1.4 ms だった。
+    CI のランナー(4 vCPU)では、ワーカーの COM と WIC の DLL の読み込みや CPU を ShowWindow と取り合い、
+    `first_image` が 6〜10 ms 早まる代わりに `window_shown` が 5〜7 ms 遅れた。
  5. メッセージループに入る。
  6. 最初の WM_PAINT で D2D ファクトリ(マルチスレッド)、DWrite ファクトリ、テキスト形式を作り、
     WARP(ソフトウェア)の D3D11 デバイスとその上のレンダーターゲット(§6.2)を作って、UI を描く。  ← t2 first_frame
@@ -811,11 +817,8 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
     0.1 ms 未満のものは入れない。`window_shown_ms − app_ready_ms` から深さ 0 の合計を引いた残りが、ウィンドウプロシージャの外
     (OS の中、ほかのプロセスのフックなど)で過ごした時間。
   - `client_width`・`client_height`: JSON を書いた時点のクライアント領域(物理 px)。フレームごとに描く大きさ。
-  - 環境変数 `PETTAN_BENCH_OPEN_BEFORE_SHOW=1` があると(`--bench-startup` のときだけ)、手順 4 を `ShowWindow` の前に行い、
-    JSON に `"open_before_show": true` を入れる。実機で 2 つの順序を比べるための計測用で、ふだんの起動は手順どおり。
-    `ShowWindow` の前に開くと、縮小デコードが `ShowWindow`(アクティブ化とフォーカス、IME の準備)と並行して進むが、
-    ワーカーの COM と WIC の DLL の読み込みが `ShowWindow` の DLL の読み込みとぶつかる。CI のランナーでは
-    `first_image_ms` が 6〜10 ms 早まる代わりに `window_shown_ms` が 5〜7 ms 遅れたので、既定にはしていない(issue #5)。
+  - 環境変数 `PETTAN_BENCH_OPEN_AFTER_SHOW=1` があると(`--bench-startup` のときだけ)、手順 4 を `ShowWindow` の後に行い
+    (issue #5 の対処より前の順序)、JSON に `"open_after_show": true` を入れる。2 つの順序を比べるための計測用。
   JSON は、上の時点がそろい、GPU のデバイスで最初のフレームを描く(または GPU のデバイスを作れないと分かる)まで待ってから書く。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
