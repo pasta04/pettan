@@ -3,7 +3,7 @@
 //! §12).
 
 use crate::renderer::RenderedView;
-use crate::ui::{theme, Color, Painter, TextAlign, TextStyle};
+use crate::ui::{self, theme, Color, Painter, TextAlign, TextStyle};
 use crate::win::wic::WicCodec;
 use pettan_core::codec::{Codec, EncodeBuffer, EncodeOptions, EncodePixel, FileFormat};
 use pettan_core::geom::{Point, Rect, Size};
@@ -179,6 +179,8 @@ struct Surface {
     canvas: Option<(ImageKey, ID2D1Bitmap)>,
     /// The uploaded underlay.
     underlay: Option<(ImageKey, ID2D1Bitmap)>,
+    /// The checkerboard's tiled brush and its square size in pixels.
+    checker: Option<(u32, ID2D1BitmapBrush)>,
     times: FrameTimes,
 }
 
@@ -194,6 +196,7 @@ impl Surface {
                 brush,
                 canvas: None,
                 underlay: None,
+                checker: None,
                 times: FrameTimes::default(),
             })
         }
@@ -269,6 +272,7 @@ impl Surface {
                     brush: &self.brush,
                     canvas: self.canvas.as_ref().map(|(_, b)| b),
                     underlay: self.underlay.as_ref().map(|(_, b)| b),
+                    checker: &mut self.checker,
                     graphics: g,
                 };
                 f(&mut p);
@@ -602,6 +606,7 @@ pub struct D2dPainter<'a> {
     brush: &'a ID2D1SolidColorBrush,
     canvas: Option<&'a ID2D1Bitmap>,
     underlay: Option<&'a ID2D1Bitmap>,
+    checker: &'a mut Option<(u32, ID2D1BitmapBrush)>,
     graphics: &'a mut Graphics,
 }
 
@@ -636,7 +641,76 @@ impl D2dPainter<'_> {
     }
 }
 
+/// Squares larger than this are drawn one by one (a tile would be needlessly large).
+const MAX_TILE_CELL: u32 = 64;
+
+impl D2dPainter<'_> {
+    /// The checkerboard brush for `cell`-pixel squares, made on first use on this target.
+    fn checker_brush(&mut self, cell: u32, dark: Color, light: Color) -> Option<ID2D1BitmapBrush> {
+        if let Some((c, b)) = self.checker.as_ref() {
+            if *c == cell {
+                return Some(b.clone());
+            }
+        }
+        let side = 2 * cell;
+        let pixels = ui::canvas::checker_tile(cell, dark, light);
+        let props = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        let brush_props = D2D1_BITMAP_BRUSH_PROPERTIES {
+            extendModeX: D2D1_EXTEND_MODE_WRAP,
+            extendModeY: D2D1_EXTEND_MODE_WRAP,
+            // Pixel centres meet texel centres at whole-pixel origins (the same colours as
+            // the squares); a fractional origin blends one pixel at the edges, like the
+            // antialiased edges of the squares.
+            interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+        };
+        // SAFETY: the pixel buffer holds `side` rows of `side * 4` bytes and outlives the
+        // call, which copies it.
+        let brush = unsafe {
+            let bitmap = self
+                .target
+                .CreateBitmap(
+                    D2D_SIZE_U {
+                        width: side,
+                        height: side,
+                    },
+                    Some(pixels.as_ptr() as *const _),
+                    side * 4,
+                    &props,
+                )
+                .ok()?;
+            self.target
+                .CreateBitmapBrush(&bitmap, Some(&brush_props), None)
+                .ok()?
+        };
+        *self.checker = Some((cell, brush.clone()));
+        Some(brush)
+    }
+}
+
 impl Painter for D2dPainter<'_> {
+    fn fill_checker(&mut self, area: Rect, origin: Point, cell: f64, dark: Color, light: Color) {
+        let px = cell.round();
+        let brush = (px >= 1.0 && px <= MAX_TILE_CELL as f64)
+            .then(|| self.checker_brush(px as u32, dark, light))
+            .flatten();
+        let Some(brush) = brush else {
+            ui::canvas::fill_checker_squares(self, area, origin, cell, dark, light);
+            return;
+        };
+        // SAFETY: drawing calls between BeginDraw and EndDraw with valid arguments.
+        unsafe {
+            brush.SetTransform(&Matrix3x2::translation(origin.x as f32, origin.y as f32));
+            self.target.FillRectangle(&rect_f(area), &brush);
+        }
+    }
+
     fn fill_rect(&mut self, r: Rect, color: Color) {
         // SAFETY: drawing calls between BeginDraw and EndDraw with valid arguments.
         unsafe { self.target.FillRectangle(&rect_f(r), self.brush(color)) }

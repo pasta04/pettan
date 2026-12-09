@@ -85,6 +85,12 @@ pub trait Painter {
     fn measure_text(&mut self, s: &str, style: TextStyle) -> Size;
     fn push_clip(&mut self, r: Rect);
     fn pop_clip(&mut self);
+    /// The canvas checkerboard (spec 05 §6.2): `dark` over `area`, `light` on every other
+    /// `cell`-pixel square counted from `origin`. A large canvas has thousands of squares, so
+    /// Direct2D fills the area once with a tiled pattern instead (issue #5).
+    fn fill_checker(&mut self, area: Rect, origin: Point, cell: f64, dark: Color, light: Color) {
+        canvas::fill_checker_squares(self, area, origin, cell, dark, light);
+    }
     /// Draws the latest render result (spec 05 §6.2).
     fn draw_canvas_bitmap(&mut self, dest: Rect, opacity: f64, nearest: bool);
     /// Draws the underlay, the render of the whole canvas (spec 05 §6.2).

@@ -1,8 +1,8 @@
 //! The canvas: checkerboard, the underlay and the latest render result (spec 05 §6.2). Pure.
 
-use super::{theme, Painter, Scale};
+use super::{theme, Color, Painter, Scale};
 use crate::view::CanvasView;
-use pettan_core::geom::Rect;
+use pettan_core::geom::{Point, Rect};
 
 /// What the canvas area shows for the active document.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -51,6 +51,40 @@ pub fn checker_cells(area: Rect, ox: f64, oy: f64, cell: f64) -> Vec<Rect> {
     out
 }
 
+/// [`Painter::fill_checker`] one square at a time.
+pub fn fill_checker_squares<P: Painter + ?Sized>(
+    p: &mut P,
+    area: Rect,
+    origin: Point,
+    cell: f64,
+    dark: Color,
+    light: Color,
+) {
+    p.fill_rect(area, dark);
+    for r in checker_cells(area, origin.x, origin.y, cell) {
+        p.fill_rect(r, light);
+    }
+}
+
+/// One tile of the checkerboard, `2 * cell` pixels square, as premultiplied BGRA rows (the
+/// colours are opaque): dark top-left and bottom-right squares, like [`checker_cells`] at
+/// its origin. Repeated from the origin, it draws the same squares.
+pub fn checker_tile(cell: u32, dark: Color, light: Color) -> Vec<u8> {
+    let side = 2 * cell as usize;
+    let mut out = Vec::with_capacity(side * side * 4);
+    for y in 0..side {
+        for x in 0..side {
+            let c = if (x / cell as usize + y / cell as usize).is_multiple_of(2) {
+                dark
+            } else {
+                light
+            };
+            out.extend_from_slice(&[c.b, c.g, c.r, c.a]);
+        }
+    }
+    out
+}
+
 /// `a` without `b`, as up to 4 rectangles: the bands above and below `b`, then the parts left
 /// and right of it.
 pub fn rect_minus(a: Rect, b: Rect) -> Vec<Rect> {
@@ -81,11 +115,13 @@ pub fn paint_canvas(p: &mut dyn Painter, m: &CanvasModel, scale: Scale) {
         return;
     };
     p.push_clip(vp);
-    p.fill_rect(area, theme::CHECKER_DARK);
-    let o = m.view.origin();
-    for r in checker_cells(area, o.x, o.y, scale.px(theme::CHECKER_CELL).max(1.0)) {
-        p.fill_rect(r, theme::CHECKER_LIGHT);
-    }
+    p.fill_checker(
+        area,
+        m.view.origin(),
+        scale.px(theme::CHECKER_CELL).max(1.0),
+        theme::CHECKER_DARK,
+        theme::CHECKER_LIGHT,
+    );
     if let Some(under) = m.underlay {
         // Only around the latest result: where it reaches, its transparent pixels must show
         // the checkerboard, not the underlay. The underlay covers the canvas only.
@@ -138,6 +174,28 @@ mod tests {
             rect_minus(a, Rect::new(-10.0, 0.0, 50.0, 80.0)),
             vec![Rect::new(40.0, 0.0, 60.0, 80.0)]
         );
+    }
+
+    #[test]
+    fn the_tile_repeats_the_squares() {
+        let (dark, light) = (Color::hex(0x101010), Color::hex(0xf0f0f0));
+        let cell = 3u32;
+        let tile = checker_tile(cell, dark, light);
+        let side = 2 * cell as usize;
+        assert_eq!(tile.len(), side * side * 4);
+        // Every pixel of a 4 × 4-tile area, anchored at the origin, has the colour the
+        // squares of `checker_cells` give it.
+        let area = Rect::new(0.0, 0.0, 4.0 * side as f64, 4.0 * side as f64);
+        let lights = checker_cells(area, 0.0, 0.0, cell as f64);
+        for y in 0..4 * side {
+            for x in 0..4 * side {
+                let at = Point::new(x as f64 + 0.5, y as f64 + 0.5);
+                let is_light = lights.iter().any(|r| r.contains(at));
+                let i = ((y % side) * side + x % side) * 4;
+                let want = if is_light { light } else { dark };
+                assert_eq!(&tile[i..i + 4], &[want.b, want.g, want.r, want.a], "({x}, {y})");
+            }
+        }
     }
 
     #[test]
