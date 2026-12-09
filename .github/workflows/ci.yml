@@ -64,12 +64,20 @@ jobs:
         if: always()
         shell: pwsh
         run: Get-Process pettan* -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, CPU, StartTime -AutoSize | Out-String -Width 200
+      # Everything a manual check needs, without building (spec 07 §3, 08 §4): the executables
+      # (release profile: startup timings of a debug build mean nothing), the test images and
+      # the benchmark script, which finds them next to itself.
+      - name: Verification kit
+        shell: pwsh
+        run: |
+          $kit = "dist/verify"
+          New-Item -ItemType Directory -Force "$kit/assets" | Out-Null
+          Copy-Item target/release/pettan.exe, target/release/pettan-mcp.exe, scripts/bench-startup.ps1, README.md $kit
+          Copy-Item target/assets/* "$kit/assets"
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
-          path: |
-            target/release/pettan.exe
-            target/release/pettan-mcp.exe
+          path: dist/verify/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -94,3 +102,9 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run validate
+      # The plugin of this commit, to install on a Stream Deck for a manual check.
+      - run: npm run pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pettan-streamdeck
+          path: dist/*.streamDeckPlugin

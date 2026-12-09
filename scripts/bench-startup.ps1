@@ -2,16 +2,28 @@
 # a file and, if it exists, 10 times with target/assets/photo_24mp.jpg, then prints the
 # medians as a Markdown table (CI appends it to the job summary). No pass/fail: the runner's
 # speed varies from run to run.
+#
+# Usage:
+#   ./scripts/bench-startup.ps1                 in the repository, after building (CI)
+#   ./bench-startup.ps1                         in the CI artifact pettan-windows-x64, which holds
+#                                               pettan.exe and assets/ next to this script
+#   ./bench-startup.ps1 -Exe <path>\pettan.exe  another build (e.g. a release) with the same photo
+param(
+    [string] $Exe,
+    [string] $Photo
+)
 $ErrorActionPreference = "Stop"
 
-$root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "target/release/pettan.exe"
-$photo = Join-Path $root "target/assets/photo_24mp.jpg"
+# The artifact puts everything next to the script; the repository uses target/.
+$kit = Test-Path (Join-Path $PSScriptRoot "pettan.exe")
+$root = if ($kit) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
+$exe = if ($Exe) { $Exe } elseif ($kit) { Join-Path $root "pettan.exe" } else { Join-Path $root "target/release/pettan.exe" }
+$photo = if ($Photo) { $Photo } elseif ($kit) { Join-Path $root "assets/photo_24mp.jpg" } else { Join-Path $root "target/assets/photo_24mp.jpg" }
 $runs = 10
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "pettan-bench-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
-if (-not (Test-Path $exe)) { throw "$exe がありません。先に cargo build --release -p pettan-app を実行してください" }
+if (-not (Test-Path $exe)) { throw "$exe がありません。-Exe で pettan.exe を指定するか、先に cargo build --release -p pettan-app を実行してください" }
 
 function Invoke-Bench([string[]] $files) {
     $results = @()
@@ -80,7 +92,7 @@ $lines += ""
 $lines += "d2d_factory_ms から first_draw_ms までが最初のフレーム(手順 6)の内訳、gpu_device_ms は別スレッドでの GPU のデバイスの作成(手順 7)。"
 $lines += ""
 if (-not (Test-Path $photo)) {
-    $lines += "target/assets/photo_24mp.jpg が無いため、画像ありの計測は省略しました。"
+    $lines += "$photo が無いため、画像ありの計測は省略しました。"
     $lines += ""
 }
 $lines += "exe の大きさ: $($empty[0].exe_bytes) バイト"

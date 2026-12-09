@@ -211,12 +211,13 @@ jobs:
       - name: UI snapshots
         shell: pwsh
         run: ./scripts/ui-snapshots.ps1
+      - name: Verification kit       # 下記「確認用の成果物」
+        shell: pwsh
+        run: …                       # dist/verify/ に exe、bench-startup.ps1、README、assets/ を集める
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
-          path: |
-            target/release/pettan.exe
-            target/release/pettan-mcp.exe
+          path: dist/verify/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -253,6 +254,13 @@ jobs:
   `photo_24mp.jpg` が無ければ(`make-assets.ps1` ができる前)画像ありの計測は省き、その旨を出力する。
   1 回が 60 秒を超えるか、終了コードが 0 でなければ失敗にする(起動が止まったことに気づくため)。
   CI のステップは、出力に表の区切り行(`|------|---:|…`)がそれぞれ 1 行として 2 つあることを確かめる(表が崩れたら失敗にする)。
+- **確認用の成果物**: 人が実機で確かめるとき(08 §4)にビルドしなくて済むよう、CI が次を成果物にする。
+  - `pettan-windows-x64`: `pettan.exe`、`pettan-mcp.exe`、`bench-startup.ps1`、`README.md`、`assets/`(`make-assets.ps1` で作ったテスト画像)。
+    exe はリリースのプロファイル(最適化あり)でビルドしたもの。起動時間を測るので、デバッグビルドは使わない(数倍遅く、比べられない)。
+    `bench-startup.ps1` は、自分と同じフォルダに `pettan.exe` があればそれと `assets/photo_24mp.jpg` を使う。
+    `-Exe` で別の `pettan.exe`(Releases の版など)を指定すると、同じ写真で前後を比べられる。
+  - `pettan-streamdeck`: その時点のプラグイン(`npm run pack` の `.streamDeckPlugin`)。ダブルクリックで Stream Deck に入れられる。
+  - 保存期間は GitHub Actions の既定(90 日)。PR の画面の Checks → 該当の実行 → Artifacts から取得する。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
   `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
   終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。
