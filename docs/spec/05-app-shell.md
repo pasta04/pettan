@@ -87,7 +87,7 @@ t0  プロセス開始
     それ以外の失敗ではパイプなしで起動を続ける(編集はできるが、MCP とコントロール API は使えない)。
     ウィンドウを出す前に作るのは、二次インスタンスになるべきプロセスがウィンドウを一瞬出してしまわないため。
     受付は手順 7 まで始めないが、クライアントはこの時点から接続でき、ハンドシェイクの応答を待つ。
- 3. ウィンドウクラスを登録し、ウィンドウを作って表示する(ShowWindow)。           ← t1 window_shown
+ 3. ウィンドウクラスを登録し、ウィンドウを作る。手順 4 を済ませてから表示する(ShowWindow)。  ← t1 window_shown
     背景ブラシはテーマの背景色(描画前に白く光らないように)。
     クラスのアイコンは、exe に埋め込んだリソース ID 1 のアイコン(07 §1)を LoadImageW で読み込んで設定する。
     hIcon は GetSystemMetrics(SM_CXICON)、hIconSm は SM_CXSMICON の大きさ(システムの DPI)。
@@ -95,6 +95,12 @@ t0  プロセス開始
     GetSystemMetricsForDpi の大きさで読み込み直して WM_SETICON(ICON_BIG と ICON_SMALL)で設定し、前に設定したアイコンを破棄する。読み込めなくても起動は続ける(既定のアイコンになる)。
     DwmSetWindowAttribute(DWMWA_USE_IMMERSIVE_DARK_MODE) でタイトルバーを暗くする。
  4. コマンドラインにファイルがあれば、デコードのジョブ(と §9.4 の縮小デコード)をワーカーに投げる(§4。ここで初めてスレッドプールを作る)。
+    ShowWindow より前に行う。ShowWindow はウィンドウをアクティブにし、フォーカスと IME の準備を同期的に済ませてから戻る
+    (issue #5 の機械で約 36 ms。うち `WM_ACTIVATE` の既定の処理が約 30 ms)。その間にワーカーが縮小デコードを進める。
+    縮小の大きさに使うクライアント領域の大きさは、ウィンドウを作った時点で分かっている。
+    issue #5 の機械では、ShowWindow の後に投げていたときより仮の画像が約 30 ms 早く届き、`window_shown` の遅れは 0〜1.4 ms だった。
+    CI のランナー(4 vCPU)では、ワーカーの COM と WIC の DLL の読み込みや CPU を ShowWindow と取り合い、
+    `first_image` が 6〜10 ms 早まる代わりに `window_shown` が 5〜7 ms 遅れた。
  5. メッセージループに入る。
  6. 最初の WM_PAINT で D2D ファクトリ(マルチスレッド)、DWrite ファクトリ、テキスト形式を作り、
     WARP(ソフトウェア)の D3D11 デバイスとその上のレンダーターゲット(§6.2)を作って、UI を描く。  ← t2 first_frame
@@ -327,6 +333,9 @@ UI は「最後に届いたレンダリング結果」を `ID2D1Bitmap` とし�
 - キャンバスの原点(キャンバス座標 (0, 0))の画面位置は整数の画素に丸める。描画、当たり判定、ステータスバーの座標は同じ変換を使う。
 - 補間: `zoom >= 4` は最近傍(画素が四角く見える)、それ以外は線形。
 - キャンバスの範囲には、ビットマップの下に市松模様(8 DIP 角、`#3a3a3a` と `#444444`)を描く。透明部分がそこに透ける。
+  Direct2D では、2 マス × 2 マスのタイルのビットマップブラシ(繰り返し、線形補間)で範囲を 1 回で塗る(`Painter::fill_checker`)。
+  マスを 1 つずつ塗ると、大きなキャンバスでは 1 フレームに 1 万回を超える描画になり、WARP(§2 手順 6)では数 ms〜十数 ms かかるため(issue #5)。
+  ブラシは描画先ごとに作り、マスの大きさ(物理 px)が変わったら作り直す。マスが 64 px を超えるときは 1 つずつ塗る。
 - キャンバスの外はテーマの背景色(切り抜き・水平化ツールの間は §6.3)。
 - レンダーターゲットは、D3D11 デバイス(`D3D11_CREATE_DEVICE_BGRA_SUPPORT`)上の D2D デバイスから作る `ID2D1DeviceContext`。
   描画先はウィンドウのフリップモデルのスワップチェーン(`CreateSwapChainForHwnd`、`B8G8R8A8_UNORM`、バッファ 2 枚、
@@ -793,12 +802,37 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
     - `target_ms`: デバイスコンテキスト、スワップチェーン、ターゲットのビットマップの作成。
     - `first_draw_ms`: 最初のフレームの `BeginDraw` から `EndDraw` と `Present` まで。
     - `gpu_device_ms`: GPU の D3D11 デバイスと D2D デバイスの作成(別スレッド)。
+  - 最初の画像までの区間を分けるための時点(issue #5)。
+    - `app_ready_ms`: アプリの状態を作り、レイアウトを済ませた時点(`ShowWindow` の直前)。`window_shown_ms` との差が `ShowWindow` の時間。
+    - ワーカーでの縮小デコード(§9.4)。最初の縮小デコードの時点だけを記録する。
+      `worker_start_ms`(ワーカーのスレッドが動き始めた)、`worker_com_ms`(COM を初期化した)、
+      `preview_factory_ms`(WIC のファクトリを作った。最初は `windowscodecs.dll` の読み込みを含む)、
+      `preview_header_ms`(ファイルを開き、フレームの大きさと向きを読んだ)、`preview_decoded_ms`(縮小した画素を `CopyPixels` で得た)、
+      `preview_done_ms`(形式の変換と向きの適用を終え、UI スレッドに送る直前)。
+    - `image_paint_ms`: `first_image_ms` のフレームを描き始めた時点。
+    - `image_upload_ms`・`image_draw_ms`・`image_present_ms`(所要時間): `first_image_ms` のフレームの、画像のビットマップの作成、
+      `BeginDraw` から `EndDraw` まで、`Present`。
+  - `show_messages`: `ShowWindow` の間にウィンドウプロシージャで処理したメッセージの配列(来た順)。各要素は
+    `{"msg": 名前(知らないものは "0x0281" の形), "depth": 入れ子の深さ(ShowWindow が直接送ったものが 0), "ms": 所要時間(内側を含む)}`。
+    0.1 ms 未満のものは入れない。`window_shown_ms − app_ready_ms` から深さ 0 の合計を引いた残りが、ウィンドウプロシージャの外
+    (OS の中、ほかのプロセスのフックなど)で過ごした時間。
+  - `client_width`・`client_height`: JSON を書いた時点のクライアント領域(物理 px)。フレームごとに描く大きさ。
+  - 環境変数 `PETTAN_BENCH_OPEN_AFTER_SHOW=1` があると(`--bench-startup` のときだけ)、手順 4 を `ShowWindow` の後に行い
+    (issue #5 の対処より前の順序)、JSON に `"open_after_show": true` を入れる。2 つの順序を比べるための計測用。
   JSON は、上の時点がそろい、GPU のデバイスで最初のフレームを描く(または GPU のデバイスを作れないと分かる)まで待ってから書く。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
 ```json
-{"main_ms": 4.1, "instance_ms": 4.6, "window_created_ms": 15.0, "window_shown_ms": 21.4, "first_frame_ms": 38.9, "preview_ms": 70.0, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3, "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0, "gpu_device_ms": 30.1, "exe_bytes": 2310144}
+{"main_ms": 4.1, "instance_ms": 4.6, "window_created_ms": 15.0, "app_ready_ms": 15.5, "window_shown_ms": 21.4, "first_frame_ms": 38.9,
+ "worker_start_ms": 22.0, "worker_com_ms": 23.0, "preview_factory_ms": 30.0, "preview_header_ms": 31.0, "preview_decoded_ms": 60.0,
+ "preview_done_ms": 62.0, "preview_ms": 70.0, "image_paint_ms": 71.0, "first_image_ms": 80.2, "full_image_ms": 231.0, "gpu_frame_ms": 75.3,
+ "d2d_factory_ms": 1.2, "dwrite_ms": 2.0, "device_ms": 8.0, "target_ms": 3.5, "first_draw_ms": 4.0,
+ "image_upload_ms": 1.0, "image_draw_ms": 5.0, "image_present_ms": 2.0, "gpu_device_ms": 30.1,
+ "show_messages": [{"depth": 0, "ms": 3.0, "msg": "WM_ACTIVATE"}, {"depth": 1, "ms": 2.5, "msg": "WM_IME_SETCONTEXT"}],
+ "client_width": 1400, "client_height": 900, "exe_bytes": 2310144}
 ```
+
+(見やすさのために改行している。実際は 1 行。)
 
 - **`--script=<path>`**: 1 行 1 コマンドの JSONL(`Command` の JSON)。起動時のファイルを開き終えた後、1 行ずつ `dispatch` し、
   各コマンドの完了を待ってから次へ進む。失敗したら、その行番号とエラーを stderr 相当(`<path>.err`)に書いて終了コード 2。

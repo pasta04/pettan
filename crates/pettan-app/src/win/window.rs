@@ -4,7 +4,7 @@
 
 use crate::app::{App, QuitPlan, Request};
 use crate::args::Args;
-use crate::bench::StartupTimes;
+use crate::bench::{self, ShowMessage, StartupTimes};
 use crate::ipc::{self, control::StateHub, UiMessage, UiPort};
 use crate::jobs::{JobEvent, WorkerPool};
 use crate::renderer::{RenderResult, RenderThread};
@@ -138,10 +138,18 @@ struct Shell {
     cursor_shown: Option<CursorKind>,
 }
 
+/// With `--bench-startup`, "1" opens the command line's files after ShowWindow, the order
+/// before issue #5 (spec 05 §12).
+const OPEN_AFTER_SHOW_ENV: &str = "PETTAN_BENCH_OPEN_AFTER_SHOW";
+
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     /// Outer size forced by `--window-size`; may exceed the screen (spec 05 §2.1).
     static FORCED_OUTER: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    /// `--bench-startup`: the messages handled while `ShowWindow` runs (spec 05 §12
+    /// `show_messages`), and how deeply they are nested.
+    static SHOW_TRACE: RefCell<Option<Vec<ShowMessage>>> = const { RefCell::new(None) };
+    static TRACE_DEPTH: Cell<u32> = const { Cell::new(0) };
 }
 
 /// Runs `f` on the shell unless it is already borrowed further up the stack (a message
@@ -354,7 +362,12 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
         WORKER_THREADS,
         Arc::new(WicCodec),
         Arc::new(WicCodec),
-        Arc::new(sys::com_init_mta),
+        Arc::new(|| {
+            // `--bench-startup` points of the first worker (spec 05 §12).
+            let _ = bench::WORKER_START_MS.set(sys::ms_since_process_start());
+            sys::com_init_mta();
+            let _ = bench::WORKER_COM_MS.set(sys::ms_since_process_start());
+        }),
         Arc::new(move || post(HWND(notify_hwnd as *mut _), WM_APP_JOB_DONE)),
     );
     let (renderer, renders) = RenderThread::new(Arc::new(move || {
@@ -417,27 +430,41 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.on_size());
+    // Step 4 comes before ShowWindow: the workers decode while ShowWindow activates the
+    // window (focus and IME, about 30 ms on the machine of issue #5), which made the preview
+    // about 30 ms earlier there for 0-1.4 ms of `window_shown_ms`. The client size, which picks
+    // the preview's reduction, is known once the window exists. With `--bench-startup`,
+    // PETTAN_BENCH_OPEN_AFTER_SHOW=1 keeps the old order for comparison (spec 05 §12).
+    let open_after_show =
+        args.bench_startup.is_some() && std::env::var_os(OPEN_AFTER_SHOW_ENV).is_some_and(|v| v == "1");
+    if !open_after_show {
+        with_shell(|s| s.open_startup_files(&args.files));
+    }
 
+    let app_ready_ms = sys::ms_since_process_start();
+    if args.bench_startup.is_some() {
+        SHOW_TRACE.with(|t| *t.borrow_mut() = Some(Vec::new()));
+    }
     // Step 3: show. ShowWindow sends WM_SIZE synchronously; the shell is not borrowed here.
     // SAFETY: valid window.
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
+    let window_shown_ms = sys::ms_since_process_start();
+    let show_messages = SHOW_TRACE.with(|t| t.borrow_mut().take()).unwrap_or_default();
     with_shell(|s| {
         if let Some(b) = &mut s.bench {
-            b.times.main_ms = crate::bench::MAIN_MS.get().copied();
-            b.times.instance_ms = crate::bench::INSTANCE_MS.get().copied();
+            b.times.main_ms = bench::MAIN_MS.get().copied();
+            b.times.instance_ms = bench::INSTANCE_MS.get().copied();
             b.times.window_created_ms = Some(window_created_ms);
-            b.times.window_shown_ms = Some(sys::ms_since_process_start());
+            b.times.app_ready_ms = Some(app_ready_ms);
+            b.times.window_shown_ms = Some(window_shown_ms);
+            b.times.show_messages = show_messages;
+            b.times.open_after_show = open_after_show;
         }
-        // Step 4: decode the files from the command line on the workers.
-        for path in &args.files {
-            let cmd = Command::OpenImage {
-                path: path.display().to_string(),
-            };
-            s.app.dispatch(Request::new(cmd, Origin::Open));
+        if open_after_show {
+            s.open_startup_files(&args.files);
         }
-        s.check_images_done();
         s.flush();
     });
 
@@ -475,6 +502,18 @@ fn invalidate(hwnd: HWND) {
 }
 
 impl Shell {
+    /// Step 4: decode the files from the command line on the workers.
+    fn open_startup_files(&mut self, files: &[PathBuf]) {
+        for path in files {
+            let cmd = Command::OpenImage {
+                path: path.display().to_string(),
+            };
+            self.app.dispatch(Request::new(cmd, Origin::Open));
+        }
+        self.check_images_done();
+        self.flush();
+    }
+
     /// Common tail of every handler: test-run progress, state notifications, repaint and
     /// the toast timer.
     fn flush(&mut self) {
@@ -585,6 +624,7 @@ impl Shell {
             underlay: underlay.as_deref(),
         };
         let mut painted = None;
+        let paint_ms = sys::ms_since_process_start();
         let started = Instant::now();
         let drawn = target
             .draw(g, images, |p| {
@@ -618,6 +658,11 @@ impl Shell {
                 // when every open failed, the first frame after they ended.
                 if b.times.first_image_ms.is_none() && (has_image || (b.images_done && no_document)) {
                     b.times.first_image_ms = Some(now);
+                    b.times.image_paint_ms = Some(paint_ms);
+                    let t = target.frame_times();
+                    b.times.image_upload_ms = Some(t.upload_ms);
+                    b.times.image_draw_ms = Some(t.draw_ms);
+                    b.times.image_present_ms = Some(t.present_ms);
                 }
                 // Step 9: the first frame with the final render of the full image.
                 if b.times.full_image_ms.is_none() && b.images_done && image_final {
@@ -755,6 +800,8 @@ impl Shell {
             return;
         }
         b.written = true;
+        b.times.take_worker_marks();
+        b.times.client_size = Some(self.client);
         b.times.exe_bytes = std::env::current_exe()
             .and_then(std::fs::metadata)
             .map(|m| m.len())
@@ -1272,6 +1319,30 @@ fn close_window(hwnd: HWND) {
 }
 
 extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // `--bench-startup` traces the messages ShowWindow sends (spec 05 §12 `show_messages`).
+    if !SHOW_TRACE.with(|t| t.borrow().is_some()) {
+        return handle_message(hwnd, msg, wparam, lparam);
+    }
+    let depth = TRACE_DEPTH.with(|d| d.replace(d.get() + 1));
+    let index = SHOW_TRACE.with(|t| {
+        let mut t = t.borrow_mut();
+        let list = t.as_mut()?;
+        list.push(ShowMessage { msg, depth, ms: 0.0 });
+        Some(list.len() - 1)
+    });
+    let started = Instant::now();
+    let result = handle_message(hwnd, msg, wparam, lparam);
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    TRACE_DEPTH.with(|d| d.set(depth));
+    SHOW_TRACE.with(|t| {
+        if let (Some(list), Some(i)) = (t.borrow_mut().as_mut(), index) {
+            list[i].ms = ms;
+        }
+    });
+    result
+}
+
+fn handle_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     // The client area's cursor depends on the tool and the place (spec 05 §7.10); the
     // borders keep the system's sizing cursors.
     if msg == WM_SETCURSOR

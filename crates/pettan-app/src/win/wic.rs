@@ -2,6 +2,7 @@
 //! (spec 05 §9). Runs on worker threads (COM MTA); one `IWICImagingFactory` per thread.
 //! Format decisions and pixel packing are in the OS-independent `crate::wic`.
 
+use crate::bench;
 use crate::jobs::{PreviewDecoder, PreviewImage};
 use crate::wic::{
     carries_exif, codec_hint, codec_missing_message, decode_target, encode_layout, extension,
@@ -594,7 +595,12 @@ fn bits_per_pixel(f: &IWICImagingFactory, g: GUID) -> Option<u32> {
 /// time of the full decode. Decoders without the interface, or that cannot reduce this
 /// image, give no preview; neither does anything that fails (the full decode reports it).
 fn decode_preview(path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
+    // `--bench-startup` points (spec 05 §12); only the first decode sets them.
+    let mark = |m: &std::sync::OnceLock<f64>| {
+        let _ = m.set(crate::win::sys::ms_since_process_start());
+    };
     let f = factory().ok()?;
+    mark(&bench::PREVIEW_FACTORY_MS);
     let decoder = open_decoder(&f, path).ok()?;
     // SAFETY: COM calls on objects owned by this function; buffers are sized from the size
     // and stride passed with them.
@@ -606,6 +612,7 @@ fn decode_preview(path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
         let orientation = Orientation::from_exif(read_orientation(&frame));
         let (mut pw, mut ph) = preview_request((w, h), orientation, fit)?;
         transform.GetClosestSize(&mut pw, &mut ph).ok()?;
+        mark(&bench::PREVIEW_HEADER_MS);
         if pw == 0 || ph == 0 || pw >= w || ph >= h {
             return None;
         }
@@ -624,6 +631,7 @@ fn decode_preview(path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
                 &mut scaled,
             )
             .ok()?;
+        mark(&bench::PREVIEW_DECODED_MS);
         let bitmap = f
             .CreateBitmapFromMemory(pw, ph, &format, stride as u32, &scaled)
             .ok()?;
@@ -650,6 +658,7 @@ fn decode_preview(path: &Path, fit: (u32, u32)) -> Option<PreviewImage> {
         source.GetSize(&mut ow, &mut oh).ok()?;
         let mut pixels = vec![0u8; ow as usize * oh as usize * 4];
         source.CopyPixels(std::ptr::null(), ow * 4, &mut pixels).ok()?;
+        mark(&bench::PREVIEW_DONE_MS);
         let (full_width, full_height) = if orientation.swaps_axes() { (h, w) } else { (w, h) };
         Some(PreviewImage {
             width: ow,

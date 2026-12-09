@@ -50,9 +50,9 @@ jobs:
         shell: pwsh
         run: |
           $out = ./scripts/bench-startup.ps1 | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          # Both tables need their separator on a line of its own to render as Markdown (#24).
+          # Every table needs its separator on a line of its own to render as Markdown (#24).
           $seps = @($out | Where-Object { $_ -match '^\|------\|(---:\|)+$' })
-          if ($seps.Count -ne 2) { throw "bench-startup.ps1: 表の区切り行が $($seps.Count) 行(2 行のはず)" }
+          if ($seps.Count -ne 4) { throw "bench-startup.ps1: 表の区切り行が $($seps.Count) 行(4 行のはず)" }
           $out
       - run: cargo test --release -p pettan-app -p pettan-mcp
       - name: End-to-end
