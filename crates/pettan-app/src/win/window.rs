@@ -138,6 +138,9 @@ struct Shell {
     cursor_shown: Option<CursorKind>,
 }
 
+/// With `--bench-startup`, "1" opens the command line's files before ShowWindow (spec 05 §12).
+const OPEN_BEFORE_SHOW_ENV: &str = "PETTAN_BENCH_OPEN_BEFORE_SHOW";
+
 thread_local! {
     static SHELL: RefCell<Option<Shell>> = const { RefCell::new(None) };
     /// Outer size forced by `--window-size`; may exceed the screen (spec 05 §2.1).
@@ -426,6 +429,14 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
     };
     SHELL.with(|cell| *cell.borrow_mut() = Some(shell));
     with_shell(|s| s.on_size());
+    // Measuring only (spec 05 §12): step 4 before ShowWindow, to compare the orders on a
+    // machine. Not the default: on the CI runner it made `first_image_ms` 6-10 ms earlier but
+    // `window_shown_ms` 5-7 ms later (issue #5).
+    let open_before_show =
+        args.bench_startup.is_some() && std::env::var_os(OPEN_BEFORE_SHOW_ENV).is_some_and(|v| v == "1");
+    if open_before_show {
+        with_shell(|s| s.open_startup_files(&args.files));
+    }
 
     let app_ready_ms = sys::ms_since_process_start();
     if args.bench_startup.is_some() {
@@ -446,15 +457,11 @@ pub fn run(args: Args, listener: Option<pipe::Listener>) -> Result<i32> {
             b.times.app_ready_ms = Some(app_ready_ms);
             b.times.window_shown_ms = Some(window_shown_ms);
             b.times.show_messages = show_messages;
+            b.times.open_before_show = open_before_show;
         }
-        // Step 4: decode the files from the command line on the workers.
-        for path in &args.files {
-            let cmd = Command::OpenImage {
-                path: path.display().to_string(),
-            };
-            s.app.dispatch(Request::new(cmd, Origin::Open));
+        if !open_before_show {
+            s.open_startup_files(&args.files);
         }
-        s.check_images_done();
         s.flush();
     });
 
@@ -492,6 +499,18 @@ fn invalidate(hwnd: HWND) {
 }
 
 impl Shell {
+    /// Step 4: decode the files from the command line on the workers.
+    fn open_startup_files(&mut self, files: &[PathBuf]) {
+        for path in files {
+            let cmd = Command::OpenImage {
+                path: path.display().to_string(),
+            };
+            self.app.dispatch(Request::new(cmd, Origin::Open));
+        }
+        self.check_images_done();
+        self.flush();
+    }
+
     /// Common tail of every handler: test-run progress, state notifications, repaint and
     /// the toast timer.
     fn flush(&mut self) {

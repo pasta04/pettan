@@ -811,6 +811,11 @@ GUI を人が見なくても検証できるように、次を用意する。CI �
     0.1 ms 未満のものは入れない。`window_shown_ms − app_ready_ms` から深さ 0 の合計を引いた残りが、ウィンドウプロシージャの外
     (OS の中、ほかのプロセスのフックなど)で過ごした時間。
   - `client_width`・`client_height`: JSON を書いた時点のクライアント領域(物理 px)。フレームごとに描く大きさ。
+  - 環境変数 `PETTAN_BENCH_OPEN_BEFORE_SHOW=1` があると(`--bench-startup` のときだけ)、手順 4 を `ShowWindow` の前に行い、
+    JSON に `"open_before_show": true` を入れる。実機で 2 つの順序を比べるための計測用で、ふだんの起動は手順どおり。
+    `ShowWindow` の前に開くと、縮小デコードが `ShowWindow`(アクティブ化とフォーカス、IME の準備)と並行して進むが、
+    ワーカーの COM と WIC の DLL の読み込みが `ShowWindow` の DLL の読み込みとぶつかる。CI のランナーでは
+    `first_image_ms` が 6〜10 ms 早まる代わりに `window_shown_ms` が 5〜7 ms 遅れたので、既定にはしていない(issue #5)。
   JSON は、上の時点がそろい、GPU のデバイスで最初のフレームを描く(または GPU のデバイスを作れないと分かる)まで待ってから書く。
   JSON を書いたら `WM_CLOSE` で終了する(終了コード 0。書けなければ 1)。
 
