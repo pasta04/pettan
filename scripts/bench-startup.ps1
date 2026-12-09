@@ -8,9 +8,13 @@
 #   ./bench-startup.ps1                         in the CI artifact pettan-windows-x64, which holds
 #                                               pettan.exe and assets/ next to this script
 #   ./bench-startup.ps1 -Exe <path>\pettan.exe  another build (e.g. a release) with the same photo
+#   ./bench-startup.ps1 -WindowSize 1800x1000   every run with this client area
 param(
     [string] $Exe,
-    [string] $Photo
+    [string] $Photo,
+    # Client area for every run (--window-size, e.g. 1800x1000): compares machines at the
+    # same size. Default: the window's usual size (80% of the work area).
+    [string] $WindowSize
 )
 $ErrorActionPreference = "Stop"
 
@@ -30,7 +34,9 @@ function Invoke-Bench([string[]] $files) {
     for ($i = 0; $i -lt $runs; $i++) {
         $out = Join-Path $tmp "run-$i.json"
         Remove-Item $out -ErrorAction SilentlyContinue
-        $argList = @("`"--bench-startup=$out`"") + ($files | ForEach-Object { "`"$_`"" })
+        $argList = @("`"--bench-startup=$out`"")
+        if ($WindowSize) { $argList += "--window-size=$WindowSize" }
+        $argList += ($files | ForEach-Object { "`"$_`"" })
         $p = Start-Process -FilePath $exe -ArgumentList $argList -PassThru
         $null = $p.Handle # keeps ExitCode readable after exit
         if (-not $p.WaitForExit(60000)) {
