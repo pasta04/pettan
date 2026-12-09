@@ -5,7 +5,7 @@
 	"Author": "pasta04",
 	"Description": "pettan 画像編集ソフトを操作する",
 	"Category": "pettan",
-	"Version": "0.2.0.0",
+	"Version": "0.2.1.0",
 	"SDKVersion": 3,
 	"CodePath": "bin/plugin.js",
 	"Nodejs": {

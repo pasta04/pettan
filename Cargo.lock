@@ -405,7 +405,7 @@ checksum = "d6790f58c7ff633d8771f42965289203411a5e5c68388703c06e14f24770b41e"
 
 [[package]]
 name = "pettan-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "embed-resource",
@@ -417,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "pettan-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "criterion",
@@ -429,7 +429,7 @@ dependencies = [
 
 [[package]]
 name = "pettan-e2e"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "pettan-core",
@@ -439,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "pettan-headless"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64",
  "pettan-core",
@@ -448,7 +448,7 @@ dependencies = [
 
 [[package]]
 name = "pettan-mcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "pettan-core",
  "serde_json",
