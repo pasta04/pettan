@@ -226,16 +226,44 @@ fn mcp_errors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Whether nothing serves pipe `name` (opening it fails with ERROR_FILE_NOT_FOUND).
+fn pipe_absent(name: &str) -> bool {
+    let path = format!(r"\\.\pipe\{name}");
+    matches!(
+        std::fs::OpenOptions::new().read(true).write(true).open(path),
+        Err(e) if e.raw_os_error() == Some(2)
+    )
+}
+
 #[test]
 fn bridge_autostart() {
     let name = pipe_name("bridge_autostart");
-    // Nothing serves `name` yet: the bridge starts pettan.exe itself (spec 04 §2 step 2).
+    // Nothing serves `name` yet. `initialize` (in `start`), `tools/list` and `ping` are
+    // answered by the bridge itself: pettan.exe is not started for them (issue #21).
     let mut mcp = Bridge::start(&name);
-    let app = App::attach(&name);
-    let v = mcp.request("ping", json!({}));
-    assert_eq!(v["result"], json!({}));
+    let tools = mcp.request("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"open_image") && names.contains(&"export"),
+        "{tools}"
+    );
+    assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(pipe_absent(&name), "pettan.exe started before any tool call");
+
+    // The first tool call starts pettan.exe (spec 04 §2 step 2) and is answered by it.
     let list = mcp.ok("list_documents", json!({}));
     assert_eq!(list["documents"], json!([]));
+    let app = App::attach(&name);
+    // From here on lines are relayed: pettan answers ping too.
+    assert_eq!(mcp.request("ping", json!({}))["result"], json!({}));
+    let doc = open(&mut mcp, &asset("scan_3items.png"));
+    assert!(doc["document"]["id"].is_number(), "{doc}");
     drop(mcp);
     drop(app);
 }

@@ -22,6 +22,7 @@ import { ToggleAction } from "../src/actions/toggle";
 import { ToolAction } from "../src/actions/tool";
 import { ZoomAction } from "../src/actions/zoom";
 import { ZoomDialAction } from "../src/actions/zoom-dial";
+import { ICONS } from "../src/icons";
 import type { ActiveDocument, Command, State } from "../src/protocol";
 import { DEFAULT_ADJUSTMENTS } from "./fixtures";
 
@@ -127,7 +128,10 @@ const flush = () => new Promise((r) => setImmediate(r));
 
 /** Dial feedback as drawDial sends it: every item with an explicit opacity (spec 06 §5.2). */
 function fb(payload: Record<string, string | number>, opacity = 1): FeedbackPayload {
-	return Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, { value: v, opacity }]));
+	return {
+		icon: { opacity },
+		...Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, { value: v, opacity }])),
+	};
 }
 
 describe("key actions (spec 06 §4.1)", () => {
@@ -425,6 +429,24 @@ describe("key images follow the state (spec 06 §5.1)", () => {
 		expect(decode(crop.images.at(-1))).toContain('fill="#4c9aff"');
 		expect(decode(fit.images.at(-1))).toContain(">25%</text>");
 	});
+
+	it("tool keys show the icon of the chosen tool (#23)", async () => {
+		const tool = new ToolAction(asClient());
+		for (const name of ["hand", "move", "crop", "straighten"] as const) {
+			const key = new FakeAction(name);
+			await tool.onWillAppear(ev(key, { tool: name }));
+			expect(decode(key.images[0])).toContain(ICONS[`tool-${name}`]);
+		}
+		// Changing the setting redraws with the new tool's icon.
+		const key = new FakeAction("k");
+		await tool.onWillAppear(ev(key, { tool: "crop" }));
+		await tool.onDidReceiveSettings(ev(key, { tool: "hand" }));
+		expect(decode(key.images.at(-1))).toContain(ICONS["tool-hand"]);
+		// Unknown settings fall back to the default tool and its icon.
+		const other = new FakeAction("k2");
+		await tool.onWillAppear(ev(other, { tool: "pan" }));
+		expect(decode(other.images[0])).toContain(ICONS["tool-move"]);
+	});
 });
 
 describe("dial actions (spec 06 §4.2, §5.2)", () => {
@@ -452,6 +474,20 @@ describe("dial actions (spec 06 §4.2, §5.2)", () => {
 		client.disconnect();
 		await flush();
 		expect(dial.feedback.at(-1)).toEqual(fb({ title: "コントラスト", value: "—", indicator: 0 }, DIM_OPACITY));
+	});
+
+	it("dims the dial icon with the rest and brightens it again (#15)", async () => {
+		const a = new TabDialAction(asClient());
+		const dial = new FakeAction("d1", "dial");
+		await a.onWillAppear(ev(dial, {}));
+		expect(dial.feedback.at(-1)?.icon).toEqual({ opacity: 1 });
+		client.setActive(null);
+		await flush();
+		// Only the opacity: the icon keeps the image Stream Deck shows for the action.
+		expect(dial.feedback.at(-1)?.icon).toEqual({ opacity: DIM_OPACITY });
+		client.setActive({});
+		await flush();
+		expect(dial.feedback.at(-1)?.icon).toEqual({ opacity: 1 });
 	});
 
 	it("angle-dial nudges, resets and straightens", async () => {

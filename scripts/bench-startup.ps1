@@ -2,16 +2,28 @@
 # a file and, if it exists, 10 times with target/assets/photo_24mp.jpg, then prints the
 # medians as a Markdown table (CI appends it to the job summary). No pass/fail: the runner's
 # speed varies from run to run.
+#
+# Usage:
+#   ./scripts/bench-startup.ps1                 in the repository, after building (CI)
+#   ./bench-startup.ps1                         in the CI artifact pettan-windows-x64, which holds
+#                                               pettan.exe and assets/ next to this script
+#   ./bench-startup.ps1 -Exe <path>\pettan.exe  another build (e.g. a release) with the same photo
+param(
+    [string] $Exe,
+    [string] $Photo
+)
 $ErrorActionPreference = "Stop"
 
-$root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root "target/release/pettan.exe"
-$photo = Join-Path $root "target/assets/photo_24mp.jpg"
+# The artifact puts everything next to the script; the repository uses target/.
+$kit = Test-Path (Join-Path $PSScriptRoot "pettan.exe")
+$root = if ($kit) { $PSScriptRoot } else { Split-Path -Parent $PSScriptRoot }
+$exe = if ($Exe) { $Exe } elseif ($kit) { Join-Path $root "pettan.exe" } else { Join-Path $root "target/release/pettan.exe" }
+$photo = if ($Photo) { $Photo } elseif ($kit) { Join-Path $root "assets/photo_24mp.jpg" } else { Join-Path $root "target/assets/photo_24mp.jpg" }
 $runs = 10
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) "pettan-bench-$PID"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
-if (-not (Test-Path $exe)) { throw "$exe がありません。先に cargo build --release -p pettan-app を実行してください" }
+if (-not (Test-Path $exe)) { throw "$exe がありません。-Exe で pettan.exe を指定するか、先に cargo build --release -p pettan-app を実行してください" }
 
 function Invoke-Bench([string[]] $files) {
     $results = @()
@@ -41,13 +53,15 @@ function Get-Median($values) {
 
 # Points in time since process start, then durations of the parts of the first frame and of
 # the GPU device creation (spec 05 §12).
-$timeKeys = @("main_ms", "instance_ms", "window_shown_ms", "first_frame_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
+$timeKeys = @("main_ms", "instance_ms", "window_created_ms", "window_shown_ms", "first_frame_ms", "preview_ms", "first_image_ms", "full_image_ms", "gpu_frame_ms")
 $partKeys = @("d2d_factory_ms", "dwrite_ms", "device_ms", "target_ms", "first_draw_ms", "gpu_device_ms")
 
+# Each line is parenthesized: the comma operator binds tighter than `+`, so without them the two
+# strings become one array that is then joined into a single line (#24).
 function Format-Header([string[]] $keys) {
     return @(
-        "| 条件 | " + ($keys -join " | ") + " |",
-        "|------|" + (($keys | ForEach-Object { "---:" }) -join "|") + "|"
+        ("| 条件 | " + ($keys -join " | ") + " |"),
+        ("|------|" + (($keys | ForEach-Object { "---:" }) -join "|") + "|")
     )
 }
 
@@ -66,6 +80,7 @@ $lines = @("## 起動時間(中央値、各 $runs 回、ミリ秒)", "")
 $lines += Format-Header $timeKeys
 foreach ($s in $sets) { $lines += Format-Row $s.Label $s.Results $timeKeys }
 $lines += ""
+$lines += "window_created_ms はウィンドウを作り終えた(表示する前の)時点、preview_ms は縮小デコードの仮の画像が UI に届いた時点。"
 $lines += "first_image_ms は画像の内容(縮小デコードの仮の画像)を最初に描いた時点、full_image_ms はフル解像度の表示が終わった時点、"
 $lines += "gpu_frame_ms は GPU のデバイスで最初に描いた時点(spec 05 §12)。最初のフレームは WARP で描く。"
 $lines += ""
@@ -77,7 +92,7 @@ $lines += ""
 $lines += "d2d_factory_ms から first_draw_ms までが最初のフレーム(手順 6)の内訳、gpu_device_ms は別スレッドでの GPU のデバイスの作成(手順 7)。"
 $lines += ""
 if (-not (Test-Path $photo)) {
-    $lines += "target/assets/photo_24mp.jpg が無いため、画像ありの計測は省略しました。"
+    $lines += "$photo が無いため、画像ありの計測は省略しました。"
     $lines += ""
 }
 $lines += "exe の大きさ: $($empty[0].exe_bytes) バイト"

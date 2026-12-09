@@ -3,6 +3,7 @@
 //!
 //! The thread keeps only the latest request. A newer request cancels the one in progress.
 //! Each request is answered in up to two stages: a coarse one first, then the real scale.
+//! A request may also ask for an overview of the whole canvas after them (spec 05 §6.2).
 
 use crate::jobs::Hook;
 use pettan_core::geom::Rect;
@@ -16,11 +17,22 @@ use std::sync::{Arc, Condvar, Mutex};
 /// A coarse stage is skipped when its output would be smaller than this (spec 05 §6.1).
 pub const COARSE_MIN_PIXELS: f64 = 300_000.0;
 
+/// Largest overview of the whole canvas, in output pixels (spec 05 §6.2): about 10 ms for a
+/// 24-megapixel image, and sharp enough for the moment it shows.
+pub const OVERVIEW_PIXELS: f64 = 1_000_000.0;
+
+/// The scale of an overview of a `width` × `height` canvas (spec 05 §6.2).
+pub fn overview_scale(width: f64, height: f64) -> f64 {
+    (OVERVIEW_PIXELS / (width * height)).sqrt().min(1.0)
+}
+
 /// What the view needs drawn (spec 05 §6.1).
 #[derive(Debug, Clone)]
 pub struct ViewRender {
     pub doc: DocId,
     pub generation: u64,
+    /// The document revision of `state`.
+    pub revision: u64,
     /// Snapshot of the document.
     pub state: DocState,
     /// Visible canvas area, already intersected with the canvas.
@@ -30,6 +42,8 @@ pub struct ViewRender {
     pub adjustments: bool,
     /// The user is panning or zooming: the coarse stage uses `scale / 4` instead of `scale / 2`.
     pub interactive: bool,
+    /// Also render the whole canvas at this scale after the final stage (spec 05 §6.2).
+    pub overview: Option<f64>,
 }
 
 /// Pixels of one stage, premultiplied BGRA rows of `width * 4` bytes.
@@ -37,6 +51,8 @@ pub struct ViewRender {
 pub struct RenderedView {
     pub doc: DocId,
     pub generation: u64,
+    /// The document revision rendered (0 for the preview of a file being opened).
+    pub revision: u64,
     /// Canvas area the pixels cover. Slightly larger than the requested region when the
     /// output size was rounded up.
     pub region: Rect,
@@ -47,6 +63,8 @@ pub struct RenderedView {
     pub pixels: Vec<u8>,
     /// The last stage of its request.
     pub final_stage: bool,
+    /// The whole canvas, rendered after the final stage (spec 05 §6.2).
+    pub overview: bool,
 }
 
 /// One answer of the render thread.
@@ -99,8 +117,27 @@ pub fn render_stage(
     final_stage: bool,
     cancel: &AtomicBool,
 ) -> pettan_core::Result<RenderedView> {
+    render_region(r, r.region, scale, final_stage, false, cancel)
+}
+
+/// Renders the whole canvas of `r` at its overview scale. `None` if none was asked for.
+pub fn render_overview(r: &ViewRender, cancel: &AtomicBool) -> Option<pettan_core::Result<RenderedView>> {
+    let scale = r.overview?;
+    let size = r.state.frame.size;
+    let canvas = Rect::new(0.0, 0.0, size.width, size.height);
+    Some(render_region(r, canvas, scale, false, true, cancel))
+}
+
+fn render_region(
+    r: &ViewRender,
+    region: Rect,
+    scale: f64,
+    final_stage: bool,
+    overview: bool,
+    cancel: &AtomicBool,
+) -> pettan_core::Result<RenderedView> {
     let req = RenderRequest {
-        region: r.region,
+        region,
         scale,
         quality: Quality::Preview,
         adjustments: r.adjustments,
@@ -110,17 +147,14 @@ pub fn render_stage(
     Ok(RenderedView {
         doc: r.doc,
         generation: r.generation,
-        region: Rect::new(
-            r.region.x,
-            r.region.y,
-            width as f64 / scale,
-            height as f64 / scale,
-        ),
+        revision: r.revision,
+        region: Rect::new(region.x, region.y, width as f64 / scale, height as f64 / scale),
         scale,
         width,
         height,
         pixels,
         final_stage,
+        overview,
     })
 }
 
@@ -231,6 +265,7 @@ fn render_loop(shared: &Shared, results: &Sender<RenderResult>, notify: &(dyn Fn
         };
         let scales = stages(&req);
         let last = scales.len() - 1;
+        let mut finished = false;
         for (i, &scale) in scales.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 break;
@@ -250,6 +285,17 @@ fn render_loop(shared: &Shared, results: &Sender<RenderResult>, notify: &(dyn Fn
             notify();
             if failed {
                 break;
+            }
+            finished = i == last;
+        }
+        // The overview comes last so it never delays what the view shows. A failure is not
+        // reported: the view only lacks the underlay.
+        if finished && !cancel.load(Ordering::Relaxed) {
+            if let Some(Ok(v)) = render_overview(&req, &cancel) {
+                if results.send(RenderResult::Image(Arc::new(v))).is_err() {
+                    return;
+                }
+                notify();
             }
         }
         if let Ok(mut slot) = shared.slot.lock() {
@@ -274,11 +320,13 @@ mod tests {
         ViewRender {
             doc: 1,
             generation,
+            revision: 1,
             state: state(w, h),
             region: Rect::new(0.0, 0.0, w as f64, h as f64),
             scale,
             adjustments: true,
             interactive,
+            overview: None,
         }
     }
 
@@ -348,6 +396,31 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(notes.load(Ordering::SeqCst) >= 2);
+    }
+
+    #[test]
+    fn overview_follows_the_final_stage() {
+        assert_eq!(overview_scale(800.0, 600.0), 1.0);
+        assert!((overview_scale(6000.0, 4000.0) - (1.0f64 / 24.0).sqrt()).abs() < 1e-12);
+
+        let (mut t, rx) = RenderThread::new(Arc::new(|| {}));
+        let mut r = request(4, 400, 200, 1.0, false);
+        r.region = Rect::new(100.0, 50.0, 100.0, 50.0);
+        r.overview = Some(0.25);
+        t.request(r);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
+                RenderResult::Image(v) => got.push(v),
+                other => panic!("render failed: {other:?}"),
+            }
+        }
+        assert!(got[0].final_stage && !got[0].overview);
+        assert_eq!(got[0].region, Rect::new(100.0, 50.0, 100.0, 50.0));
+        let o = &got[1];
+        assert!(o.overview && !o.final_stage);
+        assert_eq!((o.width, o.height, o.revision), (100, 50, 1));
+        assert_eq!(o.region, Rect::new(0.0, 0.0, 400.0, 200.0));
     }
 
     #[test]

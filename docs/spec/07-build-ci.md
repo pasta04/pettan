@@ -63,7 +63,7 @@ opt-level = 2
   に限って `unsafe` を使う(`tests/e2e/src/lib.rs` の 2 関数)。製品のコードではないので、05 §1 の「`unsafe` は `pettan-app` の `win/` と `pettan-mcp` だけ」の例外とする。
 - `pettan-app`、`pettan-mcp`、`pettan-e2e` は、中身全体を `#[cfg(windows)]` で囲み、Windows 以外では空の `main`
   (「Windows 専用」と表示して終了)にする。これで Linux でもワークスペース全体のビルドが壊れない。
-  ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継)は
+  ただし OS に依存しない部分(`pettan-app` の配置・状態計算、`pettan-mcp` のパイプ名の規則と行の中継、つなぐ前の応答)は
   `#[cfg(windows)]` の外に置き、Linux でもテストする。
 - `windows` クレートは `[target.'cfg(windows)'.dependencies]` に書く。`pettan-app` の `build.rs` は
   Windows 上でビルドし、かつ `CARGO_CFG_WINDOWS` が設定されているときだけ、リソース(マニフェスト、アイコン、
@@ -211,12 +211,13 @@ jobs:
       - name: UI snapshots
         shell: pwsh
         run: ./scripts/ui-snapshots.ps1
+      - name: Verification kit       # 下記「確認用の成果物」
+        shell: pwsh
+        run: …                       # dist/verify/ に exe、bench-startup.ps1、README、assets/ を集める
       - uses: actions/upload-artifact@v4
         with:
           name: pettan-windows-x64
-          path: |
-            target/release/pettan.exe
-            target/release/pettan-mcp.exe
+          path: dist/verify/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -252,6 +253,14 @@ jobs:
   中央値を Markdown の表で出力する(1 つ目の表の列は 05 §12 の JSON の各時刻、2 つ目の表の列は最初のフレームと GPU のデバイスの所要時間)。**合否の判定はしない**(ランナーの性能が一定でないため)。exe の大きさも出す。
   `photo_24mp.jpg` が無ければ(`make-assets.ps1` ができる前)画像ありの計測は省き、その旨を出力する。
   1 回が 60 秒を超えるか、終了コードが 0 でなければ失敗にする(起動が止まったことに気づくため)。
+  CI のステップは、出力に表の区切り行(`|------|---:|…`)がそれぞれ 1 行として 2 つあることを確かめる(表が崩れたら失敗にする)。
+- **確認用の成果物**: 人が実機で確かめるとき(08 §4)にビルドしなくて済むよう、CI が次を成果物にする。
+  - `pettan-windows-x64`: `pettan.exe`、`pettan-mcp.exe`、`bench-startup.ps1`、`README.md`、`assets/`(`make-assets.ps1` で作ったテスト画像)。
+    exe はリリースのプロファイル(最適化あり)でビルドしたもの。起動時間を測るので、デバッグビルドは使わない(数倍遅く、比べられない)。
+    `bench-startup.ps1` は、自分と同じフォルダに `pettan.exe` があればそれと `assets/photo_24mp.jpg` を使う。
+    `-Exe` で別の `pettan.exe`(Releases の版など)を指定すると、同じ写真で前後を比べられる。
+  - `pettan-streamdeck`: その時点のプラグイン(`npm run pack` の `.streamDeckPlugin`)。ダブルクリックで Stream Deck に入れられる。
+  - 保存期間は GitHub Actions の既定(90 日)。PR の画面の Checks → 該当の実行 → Artifacts から取得する。
 - `scripts/ui-snapshots.ps1`: `tests/snapshots/*.jsonl` の各スクリプトについて
   `pettan.exe --window-size=1400x900 --script=… --ui-snapshot=dist/snapshots/<名前>.png <画像>` を実行する。
   終了コードが 0 でなければ失敗。画像の比較はしない(人や実装者が成果物を見て確認する)。

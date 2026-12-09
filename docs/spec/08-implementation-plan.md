@@ -149,7 +149,7 @@ GitHub のランナーには GPU が無いが、Direct2D はソフトウェア�
 | `mcp_scan_flow` | 合成スキャン(原稿 3 枚)を開く → `detect_regions`(3 件)→ `get_preview(regions)`(JPEG として復号できる)→ `extract_regions` → 各ドキュメントを `export` → 書き出した PNG を読み、大きさと内容が期待どおり |
 | `mcp_adjust_export` | `set_adjustments` → `export`(JPEG / 16 bit TIFF / 1 bit PNG)→ 形式とビット深度を確認 |
 | `mcp_errors` | 存在しないファイル、未保存での `close_document`、既存ファイルへの `export` |
-| `bridge_autostart` | `pettan.exe` が起動していない状態で `pettan-mcp.exe` を起動 → 自動で起動して `initialize` が通る |
+| `bridge_autostart` | `pettan.exe` が起動していない状態で `pettan-mcp.exe` を起動 → `initialize`・`tools/list`・`ping` にはブリッジが答え、`pettan.exe` は起動しない(パイプが無い)→ 最初の `tools/call` で自動で起動して、その結果が返る(04 §2、#21) |
 | `second_instance` | 起動中に `pettan.exe <file>` を実行 → すぐ終了し、`list_documents` にタブが増える |
 | `control_state` | コントロール接続で `subscribe` → MCP 側から `set_adjustments` → `state` 通知に値が反映される |
 | `undo_shared` | MCP で編集 → コントロール接続から `undo` → 元に戻る |
@@ -166,6 +166,7 @@ PR を出したら、実装者は成果物の PNG を取得して自分の目で
 ## 4. 人に頼む確認
 
 次は自動では確かめられないので、該当タスクの PR で利用者に依頼する。依頼するときは、手順と見るべき点を具体的に書く。
+確認には CI の成果物(07 §5「確認用の成果物」)を使ってもらい、**ビルドやビルド手順の確認は頼まない**。
 
 | 項目 | タスク |
 |------|--------|

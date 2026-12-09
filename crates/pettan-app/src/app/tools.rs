@@ -11,7 +11,9 @@ use crate::ui::toolbar::{ToolButton, ToolbarLayout, ToolbarModel};
 use crate::ui::tools::crop::{self, CropHit};
 use crate::ui::tools::cursor::{self, CursorContext, CursorKind, Grip};
 use crate::ui::tools::move_tool;
-use crate::ui::tools::{straighten, tool_shortcut, CropModel, OutsideModel, ToolShortcut, ToolsModel};
+use crate::ui::tools::{
+    constrain_move, straighten, tool_shortcut, CropModel, OutsideModel, ToolShortcut, ToolsModel,
+};
 use crate::ui::Part;
 use pettan_core::command::{Command, Tool};
 use pettan_core::geom::{Point, RotRect};
@@ -41,7 +43,8 @@ pub enum CropGrip {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToolDrag {
-    /// `from` is in canvas pixels. The modifiers are those of the press.
+    /// `from` is in canvas pixels. `Alt` is that of the press; `Shift` follows the latest
+    /// mouse move (spec 05 §8.2).
     Crop {
         grip: CropGrip,
         start: RotRect,
@@ -198,7 +201,8 @@ impl App {
         true
     }
 
-    pub(super) fn tool_mouse_move(&mut self, pos: Point) {
+    /// `live` is the modifier state of this mouse move, or `None` to keep the drag's (release).
+    pub(super) fn tool_mouse_move(&mut self, pos: Point, live: Option<Modifiers>) {
         match self.ui.tools.drag {
             None => {}
             Some(ToolDrag::Line { from, .. }) => {
@@ -211,12 +215,26 @@ impl App {
                 from,
                 mods,
             }) => {
+                // Window messages carry Shift but not Alt, so only Shift can change mid-drag.
+                let mods = Modifiers {
+                    shift: live.map_or(mods.shift, |m| m.shift),
+                    ..mods
+                };
+                self.ui.tools.drag = Some(ToolDrag::Crop {
+                    grip,
+                    start,
+                    from,
+                    mods,
+                });
                 let Some((_, cv)) = self.canvas_view() else {
                     return;
                 };
                 let p = cv.to_canvas(pos);
                 let rect = match grip {
                     CropGrip::Handle(h) => crop::resize(&start, h, p, mods.shift, mods.alt),
+                    CropGrip::Move if mods.shift => {
+                        crop::move_by(&start, from, from + constrain_move(p - from))
+                    }
                     CropGrip::Move => crop::move_by(&start, from, p),
                     CropGrip::Rotate => crop::rotate_by(&start, from, p, mods.shift),
                     CropGrip::New => crop::new_frame(from, p).unwrap_or(start),
@@ -230,7 +248,7 @@ impl App {
         if self.ui.tools.drag.is_none() {
             return;
         }
-        self.tool_mouse_move(pos);
+        self.tool_mouse_move(pos, None);
         let drag = self.ui.tools.drag.take();
         self.redraw = true;
         if let Some(ToolDrag::Line { from, to }) = drag {

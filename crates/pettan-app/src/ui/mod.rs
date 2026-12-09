@@ -87,6 +87,8 @@ pub trait Painter {
     fn pop_clip(&mut self);
     /// Draws the latest render result (spec 05 §6.2).
     fn draw_canvas_bitmap(&mut self, dest: Rect, opacity: f64, nearest: bool);
+    /// Draws the underlay, the render of the whole canvas (spec 05 §6.2).
+    fn draw_canvas_underlay(&mut self, dest: Rect, nearest: bool);
 }
 
 /// DIP → physical pixel factor (`GetDpiForWindow / 96`).
@@ -397,6 +399,7 @@ mod tests {
         texts: Vec<String>,
         clips: i32,
         bitmaps: Vec<(Rect, bool)>,
+        underlays: Vec<Rect>,
     }
 
     impl Painter for Recorder {
@@ -423,6 +426,9 @@ mod tests {
         }
         fn draw_canvas_bitmap(&mut self, dest: Rect, _: f64, nearest: bool) {
             self.bitmaps.push((dest, nearest));
+        }
+        fn draw_canvas_underlay(&mut self, dest: Rect, _: bool) {
+            self.underlays.push(dest);
         }
     }
 
@@ -484,6 +490,7 @@ mod tests {
             canvas: Some(CanvasModel {
                 view,
                 bitmap: Some(dest),
+                underlay: None,
                 outside: true,
             }),
             ..FrameModel::default()
@@ -519,6 +526,7 @@ mod tests {
             canvas: Some(CanvasModel {
                 view,
                 bitmap: Some(dest),
+                underlay: None,
                 outside: false,
             }),
             ..FrameModel::default()
@@ -535,5 +543,46 @@ mod tests {
         assert_eq!(light, 50 * 50 / 2);
         assert_eq!(rec.bitmaps, vec![(dest, true)]);
         assert_eq!(rec.clips, 0);
+    }
+
+    #[test]
+    fn the_underlay_shows_only_where_the_latest_result_does_not_reach() {
+        use crate::view::{CanvasView, ViewState};
+        // Issue #22: zoomed out after a render at 400%, the result covers a small part.
+        let l = Layout::compute(Size::new(1400.0, 900.0), Scale(1.0));
+        let v = ViewState {
+            zoom: 2.0,
+            center: Point::new(50.0, 50.0),
+            fit: false,
+        };
+        let view = CanvasView::new(l.canvas, Size::new(100.0, 100.0), &v);
+        let canvas = view.canvas_on_screen();
+        let dest = view.rect_to_screen(Rect::new(25.0, 25.0, 50.0, 50.0));
+        let mut model = FrameModel {
+            canvas: Some(CanvasModel {
+                view,
+                bitmap: Some(dest),
+                underlay: Some(canvas),
+                outside: false,
+            }),
+            ..FrameModel::default()
+        };
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        // Drawn once per piece around the result, each clipped; then the result on top.
+        assert_eq!(rec.underlays, vec![canvas; 4]);
+        assert_eq!(rec.bitmaps, vec![(dest, false)]);
+        assert_eq!(rec.clips, 0);
+
+        // A result covering the canvas leaves nothing for the underlay.
+        model.canvas.as_mut().unwrap().bitmap = Some(canvas);
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        assert!(rec.underlays.is_empty());
+        // No result yet: the underlay fills the canvas.
+        model.canvas.as_mut().unwrap().bitmap = None;
+        let mut rec = Recorder::default();
+        paint_frame(&mut rec, &l, Scale(1.0), &model);
+        assert_eq!(rec.underlays, vec![canvas]);
     }
 }

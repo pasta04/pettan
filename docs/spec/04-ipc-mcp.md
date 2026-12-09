@@ -91,25 +91,52 @@ UI スレッドとのやりとりは [05-app-shell.md](05-app-shell.md) §4。**
 
 ## 2. `pettan-mcp.exe`(stdio ブリッジ)
 
-コンソールサブシステムの小さな実行ファイル。依存は `windows` クレートのみ(ハンドシェイクの JSON は固定の文字列で、応答は `"ok":true` を含むかだけを見る)。
+コンソールサブシステムの小さな実行ファイル。依存は `windows` クレートと、MCP の処理のための `pettan-core`(と `serde_json`)。
+パイプのハンドシェイクの JSON は固定の文字列で、応答は `"ok":true` を含むかだけを見る。
+
+**最初のツール呼び出しまでは pettan につながない**(#21)。MCP クライアント(Claude Desktop、Claude Code)は、
+起動したときに登録されたサーバーをすべて起動し、すぐ `initialize` と `tools/list` を送る。そこで pettan につなぐと、
+クライアントを起動するたびに pettan.exe が起動してウィンドウが開いてしまう。そのためブリッジは、
+pettan 本体と同じ MCP の処理(`pettan_core::mcp::McpConnection`、§3)を自分で動かし、ドキュメントを使わない要求には自分で答える。
 
 ```
-1. パイプに接続を試みる(CreateFileW、FILE_FLAG_OVERLAPPED)。
-2. ERROR_FILE_NOT_FOUND なら、自分と同じフォルダの pettan.exe を引数なしで起動し(下記)、
+1. stdin から 1 行ずつ読み、McpConnection で処理する(crates/pettan-mcp/src/deferred.rs)。
+   - 応答があればそのまま stdout へ書く(initialize、ping、tools/list、未知のメソッド、
+     initialize 前の要求、知らないツールや引数の誤りの tools/call)。通知は何もしない。
+   - 受け付けた initialize の行は覚えておく(手順 5 で使う)。
+   - 実行が必要な tools/call(McpAction::Call)が来たら、手順 2 へ。
+   - pettan につながる前に stdin が EOF になったら、終了コード 0(pettan は起動しない)。
+2. パイプに接続を試みる(CreateFileW、FILE_FLAG_OVERLAPPED)。
+   ERROR_FILE_NOT_FOUND なら、自分と同じフォルダの pettan.exe を引数なしで起動し(下記)、
    100 ms 間隔で最大 10 秒、接続を再試行する。ERROR_PIPE_BUSY なら WaitNamedPipeW で待って再試行。
 3. サーバーの所有者を確認する(§1.1)。
 4. ハンドシェイク {"pettan":1,"role":"mcp"} を送り、応答の ok を確認する。
-5. スレッド A: stdin から 1 行読む → パイプへ書く。stdin が EOF になったらパイプを閉じて終了コード 0。
+5. 覚えておいた initialize の行をそのまま送り、応答を 1 行読んで捨てる(クライアントは手順 1 で応答を受け取っている。
+   result が無ければ失敗)。続けて {"jsonrpc":"2.0","method":"notifications/initialized"} を送る。
+   本体の McpConnection はこれで、クライアントと同じプロトコルの版で初期化される。
+6. 手順 1 で受け取った tools/call の行をパイプへ書き、以降は中継する。
+   スレッド A: stdin から 1 行読む → パイプへ書く。stdin が EOF になったらパイプを閉じて終了コード 0。
    スレッド B: パイプから 1 行読む → stdout へ書いてフラッシュ。パイプが切れたら終了コード 0。
 ```
+
+- 手順 2〜5 に失敗したときは、その tools/call に、エラーコード `io`・メッセージ「pettan に接続できませんでした: (理由)」の
+  ツールの結果(`isError: true`、§3.3)を返し、手順 1 に戻る(次の tools/call でまた試す)。理由は stderr にも書く。
+  起動に失敗したことを、モデルが読んで利用者に伝えられるようにするため(以前はブリッジが終了コード 1 で終わり、
+  クライアントにはサーバーの起動失敗としか見えなかった)。
+- pettan がすでに起動していても、つなぐのは最初の tools/call のとき(手順を 1 つにするため。答えは同じ)。
+- ツールの一覧と `instructions` は本体と同じコードから作るので、ブリッジと本体で食い違わない。
+- 比べた案:
+  - pettan.exe をウィンドウを出さずに起動し、最初の要求でウィンドウを出す案。プロセスは常駐したままで、
+    利用者が使わないときに誰が終了させるか、二次インスタンスやコントロール接続(Stream Deck)から見えるのに画面が無い状態をどう扱うかが増える。
+  - ツールの一覧を生成したファイルとしてブリッジに埋め込み、JSON の解釈だけを自前で書く案。本体との一致を別に確かめる必要がある。
+  - `pettan-core` を使う案は、ブリッジの実行ファイルが大きくなる(Linux での試算で約 300 KB → 約 800 KB。MCP とコマンドの型の処理だけで、
+    画像処理はリンクされない)。ブリッジは MCP クライアントが 1 回起動するだけなので、起動時間への影響は無視できる。`pettan.exe` は変わらない。
 
 - `pettan.exe` の起動: `CreateProcessW` に **`bInheritHandles = FALSE`** を指定する(stdio のハンドルを引き継がせると、
   ブリッジが終了しても MCP クライアントが EOF を受け取れない)。フラグは `DETACHED_PROCESS | CREATE_BREAKAWAY_FROM_JOB`
   (MCP クライアントがブリッジをジョブオブジェクトに入れていても、アプリが巻き添えで終了しないように)。
   `ERROR_ACCESS_DENIED` で失敗したら `CREATE_BREAKAWAY_FROM_JOB` を外してやり直す。
 - stdout には MCP のメッセージ以外を書かない。診断は stderr に書く。
-- 接続に失敗した場合は stderr に理由を書き、終了コード 1。
-  (MCP クライアントには起動失敗として見える。)
 - `pettan.exe` の場所は環境変数 `PETTAN_EXE` で上書きできる(開発・テスト用)。
 - パイプ名は環境変数 `PETTAN_PIPE` で変えられる(§1.1)。起動する `pettan.exe` にも同じ環境変数が引き継がれる。
 

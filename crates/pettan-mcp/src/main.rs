@@ -4,6 +4,7 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+mod deferred;
 mod name;
 mod relay;
 #[cfg(windows)]

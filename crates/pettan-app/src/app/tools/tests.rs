@@ -86,12 +86,10 @@ impl Win {
         });
     }
 
+    /// A drag with `mods` held throughout.
     fn drag(&mut self, from: Point, to: Point, mods: Modifiers) {
         self.down(from, mods);
-        self.app.input(Input::MouseMove {
-            pos: to,
-            mods: Modifiers::default(),
-        });
+        self.app.input(Input::MouseMove { pos: to, mods });
         self.app.input(Input::MouseUp {
             pos: to,
             button: MouseButton::Left,
@@ -281,6 +279,51 @@ fn crop_frame_drag_enter_and_escape() {
 }
 
 #[test]
+fn shift_keeps_a_crop_frame_move_on_a_straight_line() {
+    let mut w = Win::new("crop-move-shift");
+    w.open(400, 200);
+    w.command(json!({"type": "set_tool", "tool": "crop"}));
+    // Make the frame smaller so that it can move.
+    w.drag(
+        w.screen(Point::new(400.0, 200.0)),
+        w.screen(Point::new(200.0, 100.0)),
+        none(),
+    );
+    let r = w.crop_rect();
+    let c = r.center();
+    let from = w.screen(c);
+    let zoom = w.app.canvas_view().unwrap().1.zoom;
+    let screen_off = |dx: f64, dy: f64| Point::new(from.x + dx * zoom, from.y + dy * zoom);
+
+    // Shift held from the press: horizontal only.
+    w.drag(from, screen_off(40.0, 6.0), shift());
+    let t = w.crop_rect();
+    assert!((t.cx - (r.cx + 40.0)).abs() < 1e-9 && t.cy == r.cy, "{t:?}");
+    w.key(Key::Escape, none());
+
+    // Shift pressed only after the press also counts, and it is kept for the release.
+    let r = w.crop_rect();
+    let from = w.screen(r.center());
+    let to = Point::new(from.x + 5.0 * zoom, from.y - 50.0 * zoom);
+    w.down(from, none());
+    w.app.input(Input::MouseMove {
+        pos: to,
+        mods: none(),
+    });
+    assert!((w.crop_rect().cx - (r.cx + 5.0)).abs() < 1e-9);
+    w.app.input(Input::MouseMove {
+        pos: to,
+        mods: shift(),
+    });
+    w.app.input(Input::MouseUp {
+        pos: to,
+        button: MouseButton::Left,
+    });
+    let t = w.crop_rect();
+    assert!(t.cx == r.cx && (t.cy - (r.cy - 50.0)).abs() < 1e-9, "{t:?}");
+}
+
+#[test]
 fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     let mut w = Win::new("crop-rotate");
     w.open(400, 200);
@@ -303,7 +346,7 @@ fn crop_frame_rotates_outside_and_new_rect_from_outside_the_initial_frame() {
     w.down(from, shift());
     w.app.input(Input::MouseMove {
         pos: to,
-        mods: Modifiers::default(),
+        mods: shift(),
     });
     assert!(w.app.frame_model().tools.crop.unwrap().rotating);
     w.app.input(Input::MouseUp {
@@ -595,6 +638,7 @@ impl Painter for Rec {
         self.clips -= 1;
     }
     fn draw_canvas_bitmap(&mut self, _: Rect, _: f64, _: bool) {}
+    fn draw_canvas_underlay(&mut self, _: Rect, _: bool) {}
 }
 
 #[test]
